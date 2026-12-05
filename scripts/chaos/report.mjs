@@ -194,6 +194,7 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
   const expected = EXPECTED_ALERTS[chaos.target] ?? [];
   const detect = expected.map((name) => ({ name, afterSec: alerts?.[name] === undefined ? null : (alerts[name] - chaos.faultStartMs) / 1000 }));
   const firstDetect = detect.filter((d) => d.afterSec !== null).map((d) => d.afterSec).sort((a, b) => a - b)[0] ?? null;
+  const slackNotDelivered = firstDetect !== null && meta.slack != null && meta.slack.after.sent - meta.slack.before.sent === 0;
   const remaining = invariants?.remaining ?? {};
   const remainingCount = Object.values(remaining).reduce((s, k) => s + k.length, 0);
 
@@ -206,8 +207,11 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
     },
     {
       name: "장애 후 60초 안에 알림이 울린다",
-      detail: expected.length ? detect.map((d) => `${d.name} ${d.afterSec === null ? "울리지 않음" : secs(d.afterSec)}`).join(", ") : "이 대상의 기대 알림 없음",
-      pass: expected.length === 0 ? null : firstDetect !== null && firstDetect <= 60,
+      detail:
+        (expected.length ? detect.map((d) => `${d.name} ${d.afterSec === null ? "울리지 않음" : secs(d.afterSec)}`).join(", ") : "이 대상의 기대 알림 없음") +
+        (slackNotDelivered ? " (Prometheus에서는 울렸지만 Slack 전송은 0건)" : ""),
+      // Prometheus에서 울렸어도 사람에게 닿지 않았으면(Slack 전송 0건) 알림이 울린 것으로 치지 않는다. 장애가 알림 대기 시간 안에 끝나면 생기는 일이다.
+      pass: expected.length === 0 ? null : firstDetect !== null && firstDetect <= 60 && !slackNotDelivered,
     },
     {
       name: "장애가 끝나고 60초 안에 오류율이 정상으로 돌아온다",

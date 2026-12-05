@@ -2,9 +2,13 @@
 groups:
   - name: pickseat
     rules:
+      # 서비스 하나가 죽었다가 되살아나는 데 30~50초가 걸린다. 예전에는 30초 동안 끊겨야 울렸는데(수집 주기 10초 + 대기 30초),
+      # 서비스 강제 종료 시험에서 49초 만에 돌아온 서비스는 44초째에 Prometheus에서 울렸지만 Alertmanager의 첫 알림 대기(10초)가
+      # 끝나기 전에 해소되어 Slack으로는 한 건도 가지 않았다. 대기를 10초로 줄여 연속 두 번 수집에 실패하면(20초 안팎) 울리게 한다.
+      # 수집 한 번만 실패한 경우(바쁜 서비스의 일시적 지연)는 10초를 채우지 못해 울리지 않는다.
       - alert: ServiceDown
         expr: up == 0
-        for: 30s
+        for: 10s
         labels: { severity: critical }
         annotations:
           summary: "{{ $labels.service }} ({{ $labels.instance }})가 Prometheus에 응답하지 않습니다"
