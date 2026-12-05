@@ -45,6 +45,9 @@ public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
+    /** 정리 한 번에 지우는 행의 최대 개수. 이보다 많이 쌓였으면 묶음을 반복한다. */
+    static final int PURGE_BATCH = 1000;
+
     private final OutboxEventRepository repository;
     private final OutboxClaimer claimer;
     private final KafkaTemplate<String, String> kafkaTemplate;
@@ -52,6 +55,7 @@ public class OutboxRelay {
     private final long retentionHours;
     private final long leaseMs;
     private final String topicPattern;
+    private final long purgePauseMs;
     private final AtomicLong lastWarnAtMs = new AtomicLong();
     private final Counter sentCounter;
     private final Counter failureCounter;
@@ -82,7 +86,9 @@ public class OutboxRelay {
             @Value("${outbox.lease-ms:30000}") long leaseMs,
             @Value("${outbox.topic-pattern:%}") String topicPattern,
             @Value("${outbox.relay-workers:1}") int workers,
+            @Value("${outbox.purge-pause-ms:20}") long purgePauseMs,
             MeterRegistry meterRegistry) {
+        this.purgePauseMs = purgePauseMs;
         this.workers = Math.max(1, workers);
         this.workerPool = this.workers > 1
                 ? Executors.newFixedThreadPool(this.workers - 1, runnable -> {
@@ -226,9 +232,24 @@ public class OutboxRelay {
     /** 전송 완료 행은 한동안만 둔다(무엇이 나갔는지 보기 위해). 전송 전 행은 절대 지우지 않는다. */
     @Scheduled(cron = "${outbox.purge-cron:0 0 * * * *}")
     public void purgeSent() {
-        int deleted = repository.deleteSentBefore(LocalDateTime.now().minusHours(retentionHours));
-        if (deleted > 0) {
-            log.info("Purged {} sent outbox events", deleted);
+        LocalDateTime before = LocalDateTime.now().minusHours(retentionHours);
+        long total = 0;
+        int deleted;
+        // 작은 묶음으로 나눠 지운다. 묶음마다 짧은 트랜잭션이라 연결을 오래 쥐지 않고, 사이에 잠깐 쉬어서 요청이 연결을 쓸 틈을 준다.
+        do {
+            deleted = repository.deleteSentBeforeInBatch(before, PURGE_BATCH);
+            total += deleted;
+            if (deleted == PURGE_BATCH && purgePauseMs > 0) {
+                try {
+                    Thread.sleep(purgePauseMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        } while (deleted == PURGE_BATCH && !stopping);
+        if (total > 0) {
+            log.info("Purged {} sent outbox events in batches of {}", total, PURGE_BATCH);
         }
     }
 }
