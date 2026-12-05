@@ -262,6 +262,9 @@ test("보고서: 알림이 Prometheus에서 울렸어도 Slack 전송이 0건이
   assert.match(delivered, /알림이 울린다 \| 합격/);
   const undelivered = build({ before: { sent: 4, failed: 0 }, after: { sent: 4, failed: 0 } });
   assert.match(undelivered, /알림이 울린다 \| \*\*불합격\*\*.*Slack 전송은 0건/);
+  // Alertmanager가 시험 중 다시 시작해 집계가 0부터 다시 세면 전송 수가 줄어든다. 전달됐다고 볼 수 없다.
+  const reset = build({ before: { sent: 4, failed: 0 }, after: { sent: 1, failed: 0 } });
+  assert.match(reset, /알림이 울린다 \| \*\*불합격\*\*.*Slack 전송은 0건/);
   // Slack 집계가 없으면(측정하지 못한 경우) 이 판정을 하지 않는다
   assert.match(build(undefined), /알림이 울린다 \| 합격/);
 });

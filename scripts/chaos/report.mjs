@@ -194,7 +194,8 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
   const expected = EXPECTED_ALERTS[chaos.target] ?? [];
   const detect = expected.map((name) => ({ name, afterSec: alerts?.[name] === undefined ? null : (alerts[name] - chaos.faultStartMs) / 1000 }));
   const firstDetect = detect.filter((d) => d.afterSec !== null).map((d) => d.afterSec).sort((a, b) => a - b)[0] ?? null;
-  const slackNotDelivered = firstDetect !== null && meta.slack != null && meta.slack.after.sent - meta.slack.before.sent === 0;
+  // 전송 수가 늘지 않았거나(0) 줄었으면(Alertmanager가 시험 중 다시 시작해 집계가 0부터 다시 센 경우) 전달됐다고 볼 수 없다.
+  const slackNotDelivered = firstDetect !== null && meta.slack != null && meta.slack.after.sent - meta.slack.before.sent <= 0;
   const remaining = invariants?.remaining ?? {};
   const remainingCount = Object.values(remaining).reduce((s, k) => s + k.length, 0);
 
