@@ -238,3 +238,33 @@ test("보고서: 합격과 불합격을 기준대로 판정한다", () => {
   assert.match(bad, /정합성 위반이 새로 생기지 않는다 \| \*\*불합격\*\*/);
   assert.match(bad, /RedisDown 울리지 않음/);
 });
+
+test("보고서: 알림이 Prometheus에서 울렸어도 Slack 전송이 0건이면 불합격으로 판정한다", () => {
+  const base = 1_000_000;
+  const chaos = {
+    target: "redis", mode: "stop", forSec: 30,
+    faultStartMs: base, faultAppliedMs: base + 2000, restoreStartMs: base + 32000, readyMs: base + 35000,
+  };
+  const points = [];
+  for (let s = -20; s < 120; s++) {
+    const t = base + s * 1000;
+    points.push(pt(t, 201, 80));
+    points.push(pt(t + 400, 201, 80));
+  }
+  const build = (slack) => buildReport({
+    meta: { label: "시험", vmOffsetMs: 0, config: { users: 50, durationSec: 240, event: 1, reqTimeout: "20s" }, slack },
+    chaos, points,
+    alerts: { RedisDown: base + 20_000 },
+    serverMetrics: null,
+    invariants: { remaining: {}, firstSeen: {}, waitedSec: 0 },
+  });
+  const delivered = build({ before: { sent: 4, failed: 0 }, after: { sent: 6, failed: 0 } });
+  assert.match(delivered, /알림이 울린다 \| 합격/);
+  const undelivered = build({ before: { sent: 4, failed: 0 }, after: { sent: 4, failed: 0 } });
+  assert.match(undelivered, /알림이 울린다 \| \*\*불합격\*\*.*Slack 전송은 0건/);
+  // Alertmanager가 시험 중 다시 시작해 집계가 0부터 다시 세면 전송 수가 줄어든다. 전달됐다고 볼 수 없다.
+  const reset = build({ before: { sent: 4, failed: 0 }, after: { sent: 1, failed: 0 } });
+  assert.match(reset, /알림이 울린다 \| \*\*불합격\*\*.*Slack 전송은 0건/);
+  // Slack 집계가 없으면(측정하지 못한 경우) 이 판정을 하지 않는다
+  assert.match(build(undefined), /알림이 울린다 \| 합격/);
+});
