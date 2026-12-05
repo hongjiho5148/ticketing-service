@@ -46,8 +46,15 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> 
     @Query("update OutboxEvent e set e.sentAt = :now where e.id = :id and e.sentAt is null")
     int markSent(@Param("id") Long id, @Param("now") LocalDateTime now);
 
+    /**
+     * 오래된 전송 완료 행을 <b>최대 batchSize개</b> 지운다. 한 문장으로 전부 지우면 쌓인 행이 많을 때(부하가 있으면 매시간
+     * 수십만 건) 그 문장이 오래 걸릴 수 있다. 실제로 13만 건을 한 번에 지운 정각에 3.7초가 걸렸고, 그 3.7초와 겹쳐 연결 풀이
+     * 비어서 연결 대기 제한(3초)에 걸린 요청 52건이 503으로 끝났다. 다만 같은 규모를 다시 지워 보면 약 1초에 끝나고 503이 나지
+     * 않아서 이것이 원인이라고 확정하지는 못했다(docs/design-notes.md). 묶음으로 나누는 것은 한 문장이 쥐는 시간의 최악을
+     * 제한하는 안전장치다. {@code (sent_at, id)} 인덱스가 있어서 묶음마다 지울 행만 읽는다.
+     */
     @Modifying
     @Transactional
-    @Query("delete from OutboxEvent e where e.sentAt is not null and e.sentAt < :before")
-    int deleteSentBefore(@Param("before") LocalDateTime before);
+    @Query(nativeQuery = true, value = "delete from outbox_event where sent_at is not null and sent_at < :before limit :batchSize")
+    int deleteSentBeforeInBatch(@Param("before") LocalDateTime before, @Param("batchSize") int batchSize);
 }

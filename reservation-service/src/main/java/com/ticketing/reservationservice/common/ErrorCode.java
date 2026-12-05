@@ -15,7 +15,8 @@ public enum ErrorCode {
     HOLD_EXPIRED(HttpStatus.GONE, "좌석 홀드가 만료돼 예약을 확정할 수 없습니다."),
     SEAT_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "한 공연당 예매할 수 있는 좌석 수를 초과했어요."),
     EVENT_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "좌석/이벤트 정보를 가져올 수 없습니다. 잠시 후 다시 시도해주세요."),
-    QUEUE_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "대기열 정보를 확인할 수 없습니다. 잠시 후 다시 시도해주세요.");
+    QUEUE_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "대기열 정보를 확인할 수 없습니다. 잠시 후 다시 시도해주세요."),
+    DB_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "일시적으로 데이터를 처리할 수 없어요. 잠시 후 다시 시도해주세요.");
 
     private final HttpStatus status;
     private final String message;

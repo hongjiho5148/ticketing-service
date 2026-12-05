@@ -191,6 +191,47 @@ class OutboxRelayTest {
         assertThat(repository.existsById(oldUnsent)).isTrue(); // 전송된 적 없음: 절대 지워서는 안 된다
     }
 
+    /** 전송 완료로 표시된 오래된 행을 count개 만든다(2일 전에 전송된 것으로). */
+    private void insertOldSentRows(int count) {
+        List<OutboxEvent> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            rows.add(new OutboxEvent(topic, "old" + i, "{}"));
+        }
+        repository.saveAll(rows);
+        em.flush();
+        em.createNativeQuery("update outbox_event set sent_at = :sentAt where topic = :topic")
+                .setParameter("sentAt", LocalDateTime.now().minusDays(2))
+                .setParameter("topic", topic)
+                .executeUpdate();
+        em.flush();
+        em.clear();
+    }
+
+    @Test
+    void aBacklogLargerThanOneBatchIsPurgedInSeveralSmallDeletes() {
+        // 정리가 한 묶음(1,000건)만 지우고 끝나면 나머지가 남는다. 묶음 둘과 남는 350건이 모두 지워져야 한다.
+        insertOldSentRows(OutboxRelay.PURGE_BATCH * 2 + 350);
+        record("keep-unsent"); // 전송된 적 없는 행은 아무리 오래돼도 지우지 않는다
+        em.flush();
+        em.clear();
+
+        relay.purgeSent();
+        em.clear();
+
+        assertThat(mine()).extracting(OutboxEvent::getEventKey).containsExactly("keep-unsent");
+    }
+
+    @Test
+    void eachPurgeStepDeletesNoMoreThanTheBatchSize() {
+        insertOldSentRows(250);
+
+        int deleted = repository.deleteSentBeforeInBatch(LocalDateTime.now().minusHours(24), 100);
+        em.clear();
+
+        assertThat(deleted).isEqualTo(100); // 한 문장이 쥐는 행의 수가 묶음 크기로 제한된다
+        assertThat(mine()).hasSize(150);
+    }
+
     private static Long idOf(List<OutboxEvent> rows, String key) {
         return rows.stream().filter(e -> e.getEventKey().equals(key)).findFirst().orElseThrow().getId();
     }

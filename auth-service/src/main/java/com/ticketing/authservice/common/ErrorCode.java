@@ -14,7 +14,8 @@ public enum ErrorCode {
     CAPTCHA_REQUIRED(HttpStatus.BAD_REQUEST, "로봇이 아님을 확인해주세요."),
     CAPTCHA_FAILED(HttpStatus.BAD_REQUEST, "로봇 확인에 실패했어요. 다시 시도해주세요."),
     CAPTCHA_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "로봇 확인 서비스에 연결할 수 없어요. 잠시 후 다시 시도해주세요."),
-    OAUTH_ACCOUNT_NO_PASSWORD(HttpStatus.FORBIDDEN, "소셜 로그인 계정은 비밀번호를 변경할 수 없습니다.");
+    OAUTH_ACCOUNT_NO_PASSWORD(HttpStatus.FORBIDDEN, "소셜 로그인 계정은 비밀번호를 변경할 수 없습니다."),
+    DB_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "일시적으로 데이터를 처리할 수 없어요. 잠시 후 다시 시도해주세요.");
 
     private final HttpStatus status;
     private final String message;

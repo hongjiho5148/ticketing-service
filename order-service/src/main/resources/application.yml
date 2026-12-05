@@ -7,10 +7,15 @@ spring:
   autoconfigure:
     exclude: org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
   datasource:
-    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:ticketing_order}?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:ticketing_order}?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=${DB_CONNECT_TIMEOUT_MS:2000}&socketTimeout=${DB_SOCKET_TIMEOUT_MS:5000}
     username: ${DB_USERNAME:ticketing}
     password: ${DB_PASSWORD:ticketing}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # DB가 죽거나 얼었을 때 요청이 얼마나 오래 매달리는지를 정한다. HikariCP 기본값은 연결을 얻으려고 30초를 기다려서, 그동안
+      # 요청과 스레드가 묶이고 서비스 간 호출의 읽기 타임아웃(5초)이 먼저 끊었다. 그보다 짧은 3초로 줄여 호출받는 쪽이 먼저 503으로
+      # 빨리 실패하게 한다. 이미 연결된 쿼리가 응답을 못 받는 경우는 JDBC URL의 socketTimeout(5초)이 끊는다. 평소 쿼리는 수십 ms다.
+      connection-timeout: ${DB_POOL_TIMEOUT_MS:3000}
   jpa:
     hibernate:
       ddl-auto: validate
