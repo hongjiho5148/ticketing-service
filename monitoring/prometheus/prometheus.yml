@@ -16,6 +16,10 @@ alerting:
 scrape_configs:
   - job_name: services
     metrics_path: /actuator/prometheus
+    # 얼어서 응답이 없는 서비스는 수집이 시간 초과로 끝나야 up == 0이 기록된다. 제한 시간이 수집 주기(10초)와 같으면 30초 얼림 동안
+    # 실패한 수집이 한 번뿐이라 ServiceDown의 10초 조건을 못 채울 수 있다(서비스 얼림 시험에서 한 번 그랬다). 5초로 줄이면
+    # 얼린 지 15초쯤에 두 번째 실패가 기록된다. 정상일 때 이 엔드포인트는 몇 ms에 끝난다.
+    scrape_timeout: 5s
     static_configs:
       - targets: ["gateway:9090"]
         labels: { service: gateway }
