@@ -187,7 +187,7 @@ test("보고서: 복구가 늦거나 오류 응답이 느리면 불합격으로 
     for (const k of [0, 400]) slowAndStuck.push(pt(base + s * 1000 + k, s >= 0 ? 0 : 201, s >= 0 ? 20000 : 80));
   }
   const report = buildReport({ meta, chaos, points: slowAndStuck, alerts: { MySqlDown: base + 20_000 }, serverMetrics: null, invariants: noInvariants });
-  assert.match(report, /오류를 5초 안에 받는다 \| \*\*불합격\*\*/);
+  assert.match(report, /쓰기가 오류를 11초 안에 받는다 \| \*\*불합격\*\*/);
   assert.match(report, /오류율이 정상으로 돌아온다 \| \*\*불합격\*\*/);
 
   // 복구가 정확히 60초 걸리면 합격, 61초면 불합격(경계)
@@ -223,7 +223,8 @@ test("보고서: 합격과 불합격을 기준대로 판정한다", () => {
     serverMetrics: null,
     invariants: { remaining: { A: [] }, firstSeen: {}, waitedSec: 0 },
   });
-  assert.match(ok, /장애 중 오류를 5초 안에 받는다 \| 합격/);
+  assert.match(ok, /장애 중 쓰기가 오류를 11초 안에 받는다 \| 합격/);
+  assert.match(ok, /장애 중 조회가 오류를 5초 안에 받는다 \| 해당 없음/);
   assert.match(ok, /장애 후 60초 안에 알림이 울린다 \| 합격/);
   assert.match(ok, /오류율이 정상으로 돌아온다 \| 합격/);
   assert.match(ok, /정합성 위반이 새로 생기지 않는다 \| 합격/);
@@ -267,4 +268,36 @@ test("보고서: 알림이 Prometheus에서 울렸어도 Slack 전송이 0건이
   assert.match(reset, /알림이 울린다 \| \*\*불합격\*\*.*Slack 전송은 0건/);
   // Slack 집계가 없으면(측정하지 못한 경우) 이 판정을 하지 않는다
   assert.match(build(undefined), /알림이 울린다 \| 합격/);
+});
+
+test("보고서: 장애 중 오류 지연 기준은 조회 5초, 쓰기 11초로 따로 판정한다", () => {
+  const base = 1_000_000;
+  const chaos = {
+    target: "event-service", mode: "pause", forSec: 30,
+    faultStartMs: base, faultAppliedMs: base + 1000, restoreStartMs: base + 31000, readyMs: base + 33000,
+  };
+  const meta = { label: "시험", vmOffsetMs: 0, config: { users: 50, durationSec: 240, event: 1, reqTimeout: "20s" } };
+  const invariants = { remaining: {}, firstSeen: {}, waitedSec: 0 };
+  const build = (readMs, writeMs) => {
+    const points = [];
+    for (let s = -20; s < 120; s++) {
+      const t = base + s * 1000;
+      const failing = s >= 0 && s < 31;
+      points.push(pt(t, failing ? 503 : 200, failing ? readMs : 20, "event_detail"));
+      points.push(pt(t + 300, failing ? 503 : 201, failing ? writeMs : 20, "reserve"));
+    }
+    return buildReport({ meta, chaos, points, alerts: { ServiceDown: base + 20_000 }, serverMetrics: null, invariants });
+  };
+  // 조회 4초, 쓰기 10초 안팎(타임아웃과 같은 값 + 약간)이면 둘 다 합격
+  const ok = build(4010, 10010);
+  assert.match(ok, /조회가 오류를 5초 안에 받는다 \| 합격/);
+  assert.match(ok, /쓰기가 오류를 11초 안에 받는다 \| 합격/);
+  // 조회가 6초 걸리면 조회만 불합격(쓰기 기준이 느슨하다고 조회가 통과하면 안 된다)
+  const slowRead = build(6000, 10010);
+  assert.match(slowRead, /조회가 오류를 5초 안에 받는다 \| \*\*불합격\*\*/);
+  assert.match(slowRead, /쓰기가 오류를 11초 안에 받는다 \| 합격/);
+  // 쓰기가 12초 걸리면 쓰기만 불합격
+  const slowWrite = build(4010, 12000);
+  assert.match(slowWrite, /조회가 오류를 5초 안에 받는다 \| 합격/);
+  assert.match(slowWrite, /쓰기가 오류를 11초 안에 받는다 \| \*\*불합격\*\*/);
 });
