@@ -301,3 +301,21 @@ test("보고서: 장애 중 오류 지연 기준은 조회 5초, 쓰기 11초로
   assert.match(slowWrite, /조회가 오류를 5초 안에 받는다 \| 합격/);
   assert.match(slowWrite, /쓰기가 오류를 11초 안에 받는다 \| \*\*불합격\*\*/);
 });
+
+test("보고서: 알림 기준은 기본 60초, kafka만 70초다", () => {
+  const base = 1_000_000;
+  const mk = (target, alertName, afterSec) => buildReport({
+    meta: { label: "시험", vmOffsetMs: 0, config: { users: 50, durationSec: 300, event: 1, reqTimeout: "20s" } },
+    chaos: { target, mode: "stop", forSec: 120, faultStartMs: base, faultAppliedMs: base + 2000, restoreStartMs: base + 122000, readyMs: base + 125000 },
+    points: Array.from({ length: 300 }, (_, i) => pt(base + (i - 30) * 1000, 201, 80)),
+    alerts: { [alertName]: base + afterSec * 1000 },
+    serverMetrics: null,
+    invariants: { remaining: {}, firstSeen: {}, waitedSec: 0 },
+  });
+  // kafka: 65초는 합격, 71초는 불합격
+  assert.match(mk("kafka", "OutboxBacklog", 65), /장애 후 70초 안에 알림이 울린다 \| 합격/);
+  assert.match(mk("kafka", "OutboxBacklog", 71), /장애 후 70초 안에 알림이 울린다 \| \*\*불합격\*\*/);
+  // 다른 대상은 65초면 불합격(70초 기준이 전체에 퍼지면 안 된다)
+  assert.match(mk("redis", "RedisDown", 65), /장애 후 60초 안에 알림이 울린다 \| \*\*불합격\*\*/);
+  assert.match(mk("redis", "RedisDown", 25), /장애 후 60초 안에 알림이 울린다 \| 합격/);
+});
