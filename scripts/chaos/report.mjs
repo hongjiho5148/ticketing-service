@@ -30,6 +30,16 @@ export function classify(status) {
 }
 export const BAD = new Set(["error", "unavailable", "server"]);
 
+/**
+ * 조회 엔드포인트(부작용 없음). 장애 중 실패 응답의 지연 기준이 쓰기와 다르다. 게이트웨이는 조회는 일찍 포기하고(4초)
+ * 쓰기는 서비스 안의 두 단계가 끝날 시간을 준다(10초). 쓰기를 짧게 끊으면 서비스는 처리했는데 사용자는 실패로 아는 경우가 늘어서다.
+ * 여기에 없는 이름은 쓰기로 본다(더 느슨한 기준이라 조회가 빠지는 쪽이 아니라 쓰기가 빠지는 쪽이 안전하다).
+ */
+export const READ_ENDPOINTS = new Set(["event_detail", "list_seats", "queue_status"]);
+/** 기준 = 게이트웨이 타임아웃 + 측정 오차 여유 1초(조회 4초 + 1초, 쓰기 10초 + 1초). */
+export const READ_LIMIT_MS = 5000;
+export const WRITE_LIMIT_MS = 11000;
+
 export function percentile(sorted, p) {
   if (sorted.length === 0) return null;
   const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
@@ -190,7 +200,12 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
   const byPhase = Object.fromEntries(PHASES.map((p) => [p, points.filter((pt) => phaseOf(pt.t, marks) === p)]));
   const sums = Object.fromEntries(PHASES.map((p) => [p, summarize(byPhase[p])]));
   const recovery = recoverySeconds(points, chaos.restoreStartMs);
-  const duringBadP95 = badLatencyP95(byPhase.during);
+  const duringReads = byPhase.during.filter((p) => READ_ENDPOINTS.has(p.name));
+  const duringWrites = byPhase.during.filter((p) => !READ_ENDPOINTS.has(p.name));
+  const readSum = summarize(duringReads);
+  const writeSum = summarize(duringWrites);
+  const readBadP95 = badLatencyP95(duringReads);
+  const writeBadP95 = badLatencyP95(duringWrites);
   const expected = EXPECTED_ALERTS[chaos.target] ?? [];
   const detect = expected.map((name) => ({ name, afterSec: alerts?.[name] === undefined ? null : (alerts[name] - chaos.faultStartMs) / 1000 }));
   const firstDetect = detect.filter((d) => d.afterSec !== null).map((d) => d.afterSec).sort((a, b) => a - b)[0] ?? null;
@@ -202,9 +217,14 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
   // 합격 기준(계획서의 4가지). 기준에 못 미치면 고칠 것을 찾는 출발점이 된다.
   const verdicts = [
     {
-      name: "장애 중 오류를 5초 안에 받는다",
-      detail: `장애 중 실패 응답의 p95 지연 ${ms(duringBadP95)}, 실패율 ${pct(sums.during.badRate)}`,
-      pass: sums.during.bad === 0 ? null : duringBadP95 !== null && duringBadP95 <= 5000,
+      name: "장애 중 조회가 오류를 5초 안에 받는다",
+      detail: `조회 실패 응답의 p95 지연 ${ms(readBadP95)}, 조회 실패율 ${pct(readSum.badRate)}`,
+      pass: readSum.bad === 0 ? null : readBadP95 !== null && readBadP95 <= READ_LIMIT_MS,
+    },
+    {
+      name: "장애 중 쓰기가 오류를 11초 안에 받는다",
+      detail: `쓰기 실패 응답의 p95 지연 ${ms(writeBadP95)}, 쓰기 실패율 ${pct(writeSum.badRate)}`,
+      pass: writeSum.bad === 0 ? null : writeBadP95 !== null && writeBadP95 <= WRITE_LIMIT_MS,
     },
     {
       name: "장애 후 60초 안에 알림이 울린다",

@@ -7,11 +7,19 @@ route:
   receiver: slack
   # 같은 장애로 알림이 한꺼번에 여러 개 울려도 하나로 묶어서 보낸다.
   group_by: [alertname, application, service]
-  # 장애를 빨리 알아채는 것이 목적이라 처음 알림은 10초만 모았다가 보낸다.
-  group_wait: 10s
+  # 장애를 빨리 알아채는 것이 목적이라 처음 알림은 모으지 않고 바로 보낸다. 예전에는 10초를 모았는데, 서비스를 30초 얼린
+  # 시험에서 ServiceDown이 Prometheus에서는 울렸지만 알림이 해소될 때까지 10초가 안 지나 Slack으로는 한 건도 가지 않았다
+  # (3번 연속). 한 사건에서 알림이 여러 개 따로 올 수 있는 것은 감수한다. 이어서 생기는 알림은 group_interval(1분)마다 묶어 보낸다.
+  group_wait: 0s
   group_interval: 1m
   # 계속 이어지는 장애는 1시간마다 다시 알린다.
   repeat_interval: 1h
+  routes:
+    # backend는 복제본이 여러 개이고 모두 service=backend라는 같은 라벨을 쓴다(구분은 instance뿐). instance로 묶지 않으면 복제본 하나가
+    # 죽어 알림이 나간 뒤 다른 복제본이 죽었을 때 같은 묶음에 들어가 다음 group_interval(1분)까지 알림이 가지 않는다.
+    # ServiceDown만 복제본마다 따로 묶는다. 다른 알림까지 나누면 복제본이 여럿 한꺼번에 이상할 때 Slack 메시지가 복제본 수만큼 는다.
+    - matchers: [alertname="ServiceDown"]
+      group_by: [alertname, application, service, instance]
 
 receivers:
   - name: slack

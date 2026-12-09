@@ -29,13 +29,13 @@ class ProxyTimeoutConfigTest {
     }
 
     @Test
-    void 서비스가_얼어도_가벼운_조회는_5초에_포기한다() throws Exception {
+    void 서비스가_얼어도_가벼운_조회는_4초에_포기한다() throws Exception {
         RouteTimeoutRequestFactory factory = factoryFromYaml();
 
-        assertThat(factory.readTimeoutFor("GET", "/api/events/277")).isEqualTo(Duration.ofSeconds(5));
-        assertThat(factory.readTimeoutFor("GET", "/api/queue/status")).isEqualTo(Duration.ofSeconds(5));
-        assertThat(factory.readTimeoutFor("GET", "/api/reservations/mine")).isEqualTo(Duration.ofSeconds(5));
-        assertThat(factory.readTimeoutFor("GET", "/api/wishlist")).isEqualTo(Duration.ofSeconds(5));
+        assertThat(factory.readTimeoutFor("GET", "/api/events/277")).isEqualTo(Duration.ofSeconds(4));
+        assertThat(factory.readTimeoutFor("GET", "/api/queue/status")).isEqualTo(Duration.ofSeconds(4));
+        assertThat(factory.readTimeoutFor("GET", "/api/reservations/mine")).isEqualTo(Duration.ofSeconds(4));
+        assertThat(factory.readTimeoutFor("GET", "/api/wishlist")).isEqualTo(Duration.ofSeconds(4));
     }
 
     @Test
