@@ -14,6 +14,12 @@ route:
   group_interval: 1m
   # 계속 이어지는 장애는 1시간마다 다시 알린다.
   repeat_interval: 1h
+  routes:
+    # backend는 복제본이 여러 개이고 모두 service=backend라는 같은 라벨을 쓴다(구분은 instance뿐). instance로 묶지 않으면 복제본 하나가
+    # 죽어 알림이 나간 뒤 다른 복제본이 죽었을 때 같은 묶음에 들어가 다음 group_interval(1분)까지 알림이 가지 않는다.
+    # ServiceDown만 복제본마다 따로 묶는다. 다른 알림까지 나누면 복제본이 여럿 한꺼번에 이상할 때 Slack 메시지가 복제본 수만큼 는다.
+    - matchers: [alertname="ServiceDown"]
+      group_by: [alertname, application, service, instance]
 
 receivers:
   - name: slack
