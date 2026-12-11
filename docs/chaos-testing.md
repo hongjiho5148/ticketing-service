@@ -58,6 +58,8 @@ node scripts/chaos/run.mjs --target redis --mode stop --preflight-only
 node scripts/chaos/run.mjs --target redis --mode stop --label redis-stop
 ```
 
+`--mode`는 `stop`(정상 종료), `kill`(강제 종료 후 도구가 되살림), `pause`(프로세스는 살아 있는데 응답 없음), `crash`(프로세스를 직접 죽이고 Docker 재시작 정책이 되살리는지 봄, `--fault-for`를 쓰지 않으니 `--duration 300` 이상으로 준다) 중 하나다.
+
 결과는 `loadtest/results/<시각>-<이름>/`에 모인다(git에는 올리지 않는다). 가장 먼저 볼 것은 `report.md`다. 다시 만들려면 `node scripts/chaos/report.mjs --dir <폴더>`.
 
 ### 기준선과 부하 크기

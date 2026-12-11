@@ -71,8 +71,10 @@ if (BASELINE) {
   }
   // 복구 후 오류율이 돌아오는 것까지 봐야 하므로 장애가 끝난 뒤에도 충분히 부하를 이어 가야 한다.
   const MIN_TAIL = 90;
-  if (cfg.duration < cfg.faultAt + cfg.faultFor + MIN_TAIL) {
-    console.error(`--duration(${cfg.duration}초)이 너무 짧습니다. 장애 시작(${cfg.faultAt}) + 유지(${cfg.faultFor}) + 복구 관찰(${MIN_TAIL}) = ${cfg.faultAt + cfg.faultFor + MIN_TAIL}초 이상이어야 합니다.`);
+  // crash는 Docker가 되살릴 때까지가 장애라서 --fault-for를 쓰지 않는다. 서비스가 다시 뜨는 데 60~90초를 잡는다.
+  const hold = cfg.mode === "crash" ? 90 : cfg.faultFor;
+  if (cfg.duration < cfg.faultAt + hold + MIN_TAIL) {
+    console.error(`--duration(${cfg.duration}초)이 너무 짧습니다. 장애 시작(${cfg.faultAt}) + 유지(${hold}) + 복구 관찰(${MIN_TAIL}) = ${cfg.faultAt + hold + MIN_TAIL}초 이상이어야 합니다.`);
     process.exit(2);
   }
 }
@@ -194,7 +196,7 @@ async function gzipFile(src, dst) {
 async function main() {
   const plan = BASELINE
     ? `정상 상태 기준선(장애 없음): 전체 ${cfg.duration}초, ${cfg.users}명`
-    : `${cfg.target} ${cfg.mode}: 부하 시작 ${cfg.faultAt}초 뒤 장애, ${cfg.faultFor}초 유지, 전체 ${cfg.duration}초, ${cfg.users}명`;
+    : `${cfg.target} ${cfg.mode}: 부하 시작 ${cfg.faultAt}초 뒤 장애, ${cfg.mode === "crash" ? "Docker가 되살릴 때까지" : `${cfg.faultFor}초 유지`}, 전체 ${cfg.duration}초, ${cfg.users}명`;
   console.log(`장애 시험: ${plan}`);
 
   const checked = await preflight();

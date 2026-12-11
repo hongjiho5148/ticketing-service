@@ -204,6 +204,22 @@ function summaryRow(label, s) {
 const TABLE_HEAD =
   "| 구분 | 요청 | 성공 | 충돌409 | 기타4xx | 503 | 기타5xx | 연결실패·시간초과 | 실패율 | p50 | p95 | 최대 |\n|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|";
 
+/** 충돌 뒤 사람이 손대지 않아도 이 시간(초) 안에 요청을 받을 수 있어야 한다. 다른 복구 기준(60초)과 같다. */
+export const AUTO_RECOVERY_SEC = 60;
+
+/** crash 모드 전용 기준. Docker가 스스로 되살렸는지, 얼마나 걸렸는지 본다. */
+export function autoRecoveryCriterion(chaos) {
+  const total = (chaos.readyMs - chaos.faultAppliedMs) / 1000;
+  const detail = chaos.autoRestarted
+    ? `Docker가 ${((chaos.restartedMs - chaos.faultAppliedMs) / 1000).toFixed(1)}초에 다시 띄웠고, 요청을 받을 수 있게 된 것은 충돌 후 ${total.toFixed(1)}초(재시작 ${chaos.restartCount - (chaos.restartCountBefore ?? 0)}회)`
+    : `Docker가 되살리지 못해 도구가 시작했다(요청을 받을 수 있게 된 것은 충돌 후 ${total.toFixed(1)}초)`;
+  return {
+    name: `충돌 후 ${AUTO_RECOVERY_SEC}초 안에 사람 손 없이 되살아난다`,
+    detail,
+    pass: chaos.autoRestarted === true && total <= AUTO_RECOVERY_SEC,
+  };
+}
+
 export function buildReport({ meta, chaos, points, alerts, serverMetrics, invariants }) {
   const marks = { faultStartMs: chaos.faultStartMs, restoreStartMs: chaos.restoreStartMs, readyMs: chaos.readyMs };
   const byPhase = Object.fromEntries(PHASES.map((p) => [p, points.filter((pt) => phaseOf(pt.t, marks) === p)]));
@@ -249,6 +265,7 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
       detail: `장애 해제 후 ${secs(recovery)} (10초 창에서 실패율 1% 미만)`,
       pass: recovery !== null && recovery <= 60,
     },
+    ...(chaos.mode === "crash" ? [autoRecoveryCriterion(chaos)] : []),
     {
       name: "데이터 정합성 위반이 새로 생기지 않는다",
       detail: invariants ? `새 위반 ${remainingCount}건` : "검사 결과 없음",
@@ -259,8 +276,13 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
 
   const lines = [];
   lines.push(`# 장애 시험 보고서: ${meta.label}`, "");
-  lines.push(`- 장애: **${chaos.target}** ${chaos.mode} (장애 시작 후 ${((chaos.faultAppliedMs - chaos.faultStartMs) / 1000).toFixed(1)}초에 적용 완료, ${chaos.forSec}초 유지)`);
-  lines.push(`- 복구: 해제 후 ${((chaos.readyMs - chaos.restoreStartMs) / 1000).toFixed(1)}초에 요청을 받을 수 있는 상태가 됨`);
+  if (chaos.mode === "crash") {
+    lines.push(`- 장애: **${chaos.target}** crash (호스트에서 프로세스에 SIGKILL, 도구는 되살리지 않고 Docker 재시작 정책이 되살리기를 기다림)`);
+    lines.push(`- 복구: 충돌 후 ${((chaos.readyMs - chaos.faultAppliedMs) / 1000).toFixed(1)}초에 요청을 받을 수 있는 상태가 됨`);
+  } else {
+    lines.push(`- 장애: **${chaos.target}** ${chaos.mode} (장애 시작 후 ${((chaos.faultAppliedMs - chaos.faultStartMs) / 1000).toFixed(1)}초에 적용 완료, ${chaos.forSec}초 유지)`);
+    lines.push(`- 복구: 해제 후 ${((chaos.readyMs - chaos.restoreStartMs) / 1000).toFixed(1)}초에 요청을 받을 수 있는 상태가 됨`);
+  }
   lines.push(`- 부하: ${meta.config.users}명, ${meta.config.durationSec}초, 공연 ${meta.config.event}, 요청 타임아웃 ${meta.config.reqTimeout}`);
   lines.push(`- 시계 보정: Docker VM이 호스트보다 ${meta.vmOffsetMs}ms 앞섬(오차 약 ±1초)`, "");
 
