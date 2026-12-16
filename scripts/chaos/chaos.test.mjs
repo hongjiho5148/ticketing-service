@@ -319,3 +319,36 @@ test("보고서: 알림 기준은 기본 60초, kafka만 70초다", () => {
   assert.match(mk("redis", "RedisDown", 65), /장애 후 60초 안에 알림이 울린다 \| \*\*불합격\*\*/);
   assert.match(mk("redis", "RedisDown", 25), /장애 후 60초 안에 알림이 울린다 \| 합격/);
 });
+
+test("보고서: crash 모드는 Docker가 60초 안에 되살렸는지를 따로 판정한다", () => {
+  const base = 1_000_000;
+  const mk = (autoRestarted, readyAfterSec) => buildReport({
+    meta: { label: "시험", vmOffsetMs: 0, config: { users: 50, durationSec: 240, event: 1, reqTimeout: "20s" } },
+    chaos: {
+      target: "reservation-service", mode: "crash", forSec: Math.round(readyAfterSec),
+      faultStartMs: base, faultAppliedMs: base + 1000,
+      restartedMs: base + 3000, restartCount: 1, restartCountBefore: 0, autoRestarted,
+      restoreStartMs: base + readyAfterSec * 1000, readyMs: base + readyAfterSec * 1000,
+    },
+    points: Array.from({ length: 260 }, (_, i) => pt(base + (i - 30) * 1000, i < 30 || i > 30 + readyAfterSec ? 201 : 503, 80)),
+    alerts: { ServiceDown: base + 20_000 },
+    serverMetrics: null,
+    invariants: { remaining: {}, firstSeen: {}, waitedSec: 0 },
+  });
+  // Docker가 45초 만에 되살림 → 합격, 재시작 1회가 보고서에 보인다
+  const ok = mk(true, 45);
+  assert.match(ok, /사람 손 없이 되살아난다 \| 합격 \| Docker가 2\.0초에 다시 띄웠고.*충돌 후 44\.0초.*재시작 1회/);
+  assert.match(ok, /충돌 후 44\.0초에 요청을 받을 수 있는 상태/);
+  // 75초 걸리면 불합격
+  assert.match(mk(true, 75), /사람 손 없이 되살아난다 \| \*\*불합격\*\*/);
+  // Docker가 되살리지 못해 도구가 시작했으면 시간이 짧아도 불합격
+  assert.match(mk(false, 40), /사람 손 없이 되살아난다 \| \*\*불합격\*\* \| Docker가 되살리지 못해/);
+  // 다른 모드의 보고서에는 이 기준이 없다
+  const other = buildReport({
+    meta: { label: "시험", vmOffsetMs: 0, config: { users: 50, durationSec: 240, event: 1, reqTimeout: "20s" } },
+    chaos: { target: "redis", mode: "stop", forSec: 30, faultStartMs: base, faultAppliedMs: base + 1000, restoreStartMs: base + 31000, readyMs: base + 33000 },
+    points: Array.from({ length: 200 }, (_, i) => pt(base + (i - 30) * 1000, 201, 80)),
+    alerts: { RedisDown: base + 20_000 }, serverMetrics: null, invariants: { remaining: {}, firstSeen: {}, waitedSec: 0 },
+  });
+  assert.doesNotMatch(other, /사람 손 없이 되살아난다/);
+});
