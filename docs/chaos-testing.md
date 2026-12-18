@@ -66,6 +66,8 @@ node scripts/chaos/run.mjs --target redis --mode stop --label redis-stop
 
 장애 시험 전에 같은 부하를 장애 없이 한 번 돌려 정상 수치를 잡는다(`--baseline`). 정상 상태에서 알림이 울리거나 실패율이 1% 이상이면 "기준선으로 쓸 수 없음"이 나오고, 이유가 보고서에 적힌다. 알림이 이미 울리는 부하에서 장애를 넣으면 알림 감지 시간을 잴 수 없기 때문이다.
 
+서버를 새로 켠 직후 첫 부하에서는 아웃박스 적체로 `OutboxBacklog`가 울려 "쓸 수 없음"이 나올 수 있다(`docs/design-notes.md`의 "기동 직후 아웃박스가 밀리는 현상"). 켠 뒤 `--baseline`을 한 번 돌려 워밍업하고, 그다음 시험을 시작한다.
+
 ```bash
 node scripts/chaos/run.mjs --baseline --users 50 --label baseline-50vu
 ```
