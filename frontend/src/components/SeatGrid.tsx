@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react";
 import type { Seat } from "../types";
 
 interface SeatGridProps {
@@ -8,8 +9,20 @@ interface SeatGridProps {
   onClose: () => void;
 }
 
-export function SeatGrid({ section, seats, selectedSeatId, onSelectSeat, onClose }: SeatGridProps) {
-  const rows = [...new Set(seats.map((s) => s.rowNo))].sort((a, b) => a - b);
+// 부모가 입력창 한 글자마다 다시 그려져도 좌석이 같으면 이 격자는 다시 그리지 않는다(onSelectSeat/onClose는 안정된 함수여야 한다).
+export const SeatGrid = memo(function SeatGrid({ section, seats, selectedSeatId, onSelectSeat, onClose }: SeatGridProps) {
+  // 열마다 전체 좌석을 거르지 않고 한 번에 묶는다.
+  const rows = useMemo(() => {
+    const byRow = new Map<number, Seat[]>();
+    for (const seat of seats) {
+      const row = byRow.get(seat.rowNo);
+      if (row) row.push(seat);
+      else byRow.set(seat.rowNo, [seat]);
+    }
+    return [...byRow.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([rowNo, rowSeats]) => ({ rowNo, rowSeats: rowSeats.sort((a, b) => a.seatNumber - b.seatNumber) }));
+  }, [seats]);
   const grade = seats[0]?.grade ?? "";
 
   return (
@@ -21,8 +34,7 @@ export function SeatGrid({ section, seats, selectedSeatId, onSelectSeat, onClose
         </button>
       </div>
       <div className="seat-grid-scroll">
-        {rows.map((rowNo) => {
-          const rowSeats = seats.filter((s) => s.rowNo === rowNo).sort((a, b) => a.seatNumber - b.seatNumber);
+        {rows.map(({ rowNo, rowSeats }) => {
           return (
             <div key={rowNo} className="seat-grid-row">
               <span className="seat-grid-row-label">{rowNo}열</span>
@@ -40,6 +52,8 @@ export function SeatGrid({ section, seats, selectedSeatId, onSelectSeat, onClose
                     className={className}
                     disabled={!isAvailable && !isSelected}
                     title={`${seat.section} ${seat.seatNo}`}
+                    aria-label={`${seat.section} ${seat.seatNo} ${isSelected ? "선택됨" : isAvailable ? "선택 가능" : "선택 불가"}`}
+                    aria-pressed={isSelected}
                     onClick={() => onSelectSeat(seat)}
                   >
                     {seat.seatNumber}
@@ -66,4 +80,4 @@ export function SeatGrid({ section, seats, selectedSeatId, onSelectSeat, onClose
       </div>
     </div>
   );
-}
+});

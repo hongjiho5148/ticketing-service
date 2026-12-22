@@ -1,5 +1,5 @@
 import { isAxiosError } from "axios";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { fetchEventDetail, fetchEventSeats } from "../api/events";
 import { fetchQueueStatus } from "../api/queue";
@@ -28,6 +28,7 @@ import { HoldTimer, OpenCountdown, PassTimer } from "../components/Countdown";
 import { VenueSeatMap } from "../components/VenueSeatMap";
 import { SeatGrid } from "../components/SeatGrid";
 import { QueueWaitingRoom } from "../components/QueueWaitingRoom";
+import { TextRowsSkeleton } from "../components/Skeleton";
 import { dDayLabel, formatDateTime } from "../utils/date";
 import { couponBenefitLabel } from "../utils/coupon";
 import { posterGlyph, posterThemeClass } from "../utils/poster";
@@ -136,11 +137,39 @@ export function EventDetailPage() {
     fetchEventDetail(Number(eventId))
       .then(setEvent)
       .catch((err) => setError(extractErrorMessage(err)));
-    fetchEventSeats(Number(eventId))
-      .then(setSeats)
-      .catch((err) => setError(extractErrorMessage(err)));
     fetchReviews(Number(eventId)).then(setReviews).catch(() => undefined);
   }, [eventId]);
+
+  // 좌석 목록은 입장권을 받은 뒤(또는 앞선 결제를 이어갈 때) 받는다. 대기열에서 몇 분을 기다리고 나면 처음에 받아 둔 목록은
+  // 이미 오래돼서, 남이 잡은 좌석을 눌렀다가 실패하게 된다. 대기열 화면에서는 좌석 목록이 필요 없으니 요청도 아낀다.
+  // 입장권이 새로 발급될 때마다(만료 뒤 다시 줄을 선 경우 포함) 구역별 잔여 수와 좌석을 함께 새로 받는다.
+  const needsSeats = passToken !== null || resumeOrderId !== null;
+  useEffect(() => {
+    if (!eventId || !needsSeats) return;
+    let cancelled = false;
+    fetchEventSeats(Number(eventId))
+      .then((list) => {
+        if (!cancelled) setSeats(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(extractErrorMessage(err));
+      });
+    if (passToken) {
+      fetchEventDetail(Number(eventId))
+        .then((fresh) => {
+          if (!cancelled) setEvent(fresh);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [eventId, needsSeats, passToken]);
+
+  function refreshSeats() {
+    fetchEventSeats(Number(eventId)).then(setSeats).catch(() => undefined);
+    fetchEventDetail(Number(eventId)).then(setEvent).catch(() => undefined);
+  }
 
   useEffect(() => {
     if (!user || !eventId) return;
@@ -220,14 +249,14 @@ export function EventDetailPage() {
     [seats, selectedSection],
   );
 
-  function handleSelectSeat(seat: Seat) {
-    if (selectedSeat?.id === seat.id) {
-      setSelectedSeat(null);
-      return;
-    }
-    if (seat.status !== "AVAILABLE") return;
-    setSelectedSeat(seat);
-  }
+  // 매 렌더마다 새로 만들면 좌석 격자(수백 개의 버튼)가 입력창 한 글자마다 다시 그려진다. 함수형 갱신으로 고정한다.
+  const handleSelectSeat = useCallback((seat: Seat) => {
+    setSelectedSeat((current) => {
+      if (current?.id === seat.id) return null;
+      return seat.status === "AVAILABLE" ? seat : current;
+    });
+  }, []);
+  const handleCloseSection = useCallback(() => setSelectedSection(null), []);
 
   async function handleReserve() {
     if (!selectedSeat || !passToken) return;
@@ -242,6 +271,11 @@ export function EventDetailPage() {
         // 좌석을 고르는 동안 입장권이 끝났다. 갈 곳 없는 메시지 대신 대기열로 돌려보낸다.
         handlePassExpired();
         return;
+      }
+      if (isAxiosError<ApiErrorBody>(err) && err.response?.data?.code === "SEAT_ALREADY_RESERVED") {
+        // 남이 먼저 잡은 좌석이다. 같은 좌석이 선택된 채로 두면 계속 실패하므로, 선택을 풀고 최신 좌석을 다시 받는다.
+        setSelectedSeat(null);
+        refreshSeats();
       }
       setError(extractErrorMessage(err));
     } finally {
@@ -314,7 +348,7 @@ export function EventDetailPage() {
     setSelectedSeat(null);
     setOrder(null);
     setError("예약 시간이 지나 좌석이 해제됐어요. 좌석을 다시 선택해주세요.");
-    fetchEventSeats(Number(eventId)).then(setSeats).catch(() => undefined);
+    refreshSeats();
   }
 
   useEffect(() => {
@@ -448,7 +482,7 @@ export function EventDetailPage() {
   }
 
   if (!event) {
-    return <p className="page-status">{error ?? "불러오는 중..."}</p>;
+    return error ? <p className="form-error">{error}</p> : <TextRowsSkeleton rows={6} />;
   }
 
   if (!user && (event.status === "CLOSED" || new Date(event.salesCloseAt).getTime() <= Date.now())) {
@@ -648,7 +682,7 @@ export function EventDetailPage() {
               seats={sectionSeats}
               selectedSeatId={selectedSeat?.id ?? null}
               onSelectSeat={handleSelectSeat}
-              onClose={() => setSelectedSection(null)}
+              onClose={handleCloseSection}
             />
           )}
         </div>
