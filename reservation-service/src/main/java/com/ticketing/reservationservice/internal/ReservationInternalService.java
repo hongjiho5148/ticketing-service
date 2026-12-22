@@ -75,8 +75,15 @@ public class ReservationInternalService {
     public ReservationDetailResponse cancel(Long reservationId) {
         Reservation reservation = reservationRepository.findById(reservationId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESERVATION_NOT_FOUND));
+        // 확정된(좌석이 팔린) 예약의 취소는 환불이다. 팔린 좌석은 release가 풀지 않으므로 되돌리는 호출을 따로 쓴다.
+        // 이미 취소된 예약에 다시 오면 위의 확정 여부가 아니라서 release로 가고, 그것은 아무 일도 하지 않는다(멱등).
+        boolean sold = reservation.getStatus() == ReservationStatus.CONFIRMED;
         reservation.cancel();
-        eventServiceClient.release(reservation.getSeatId(), reservation.getHoldExpireAt());
+        if (sold) {
+            eventServiceClient.returnSold(reservation.getSeatId(), reservation.getHoldExpireAt());
+        } else {
+            eventServiceClient.release(reservation.getSeatId(), reservation.getHoldExpireAt());
+        }
         return ReservationDetailResponse.from(reservation);
     }
 }

@@ -94,6 +94,68 @@ class SeatReleaseOwnershipTest {
     }
 
     @Test
+    void returnSoldFreesASeatSoldFromThatHold() {
+        LocalDateTime hold = LocalDateTime.now().plusMinutes(5);
+        seatService.hold(seat.getId(), hold);
+        seatService.sell(seat.getId());
+
+        seatService.returnSold(seat.getId(), hold);
+
+        Seat freed = reload();
+        assertThat(freed.getStatus()).isEqualTo(SeatStatus.AVAILABLE);
+        assertThat(freed.getHoldExpireAt()).isNull();
+    }
+
+    @Test
+    void returnSoldLeavesASeatSoldFromAnotherHold() {
+        LocalDateTime hold = LocalDateTime.now().plusMinutes(5);
+        seatService.hold(seat.getId(), hold);
+        seatService.sell(seat.getId());
+
+        // 환불된 예약이 아니라 다른 홀드로 팔린 좌석이다. 늦게 온 요청이 남의 좌석을 풀면 안 된다
+        seatService.returnSold(seat.getId(), hold.plusMinutes(10));
+
+        assertThat(reload().getStatus()).isEqualTo(SeatStatus.SOLD);
+    }
+
+    @Test
+    void returnSoldDoesNotTouchASeatThatIsOnlyHeld() {
+        LocalDateTime hold = LocalDateTime.now().plusMinutes(5);
+        seatService.hold(seat.getId(), hold);
+
+        seatService.returnSold(seat.getId(), hold);
+
+        assertThat(reload().getStatus()).isEqualTo(SeatStatus.HOLD);
+    }
+
+    @Test
+    void returnSoldWithoutAHoldDoesNothing() {
+        seatService.hold(seat.getId(), LocalDateTime.now().plusMinutes(5));
+        seatService.sell(seat.getId());
+
+        seatService.returnSold(seat.getId(), null);
+
+        assertThat(reload().getStatus()).isEqualTo(SeatStatus.SOLD);
+    }
+
+    @Test
+    void aLateReturnDoesNotFreeTheSeatForTheNextBuyer() {
+        LocalDateTime first = LocalDateTime.now().plusMinutes(5);
+        seatService.hold(seat.getId(), first);
+        seatService.sell(seat.getId());
+        seatService.returnSold(seat.getId(), first);
+        LocalDateTime second = LocalDateTime.now().plusMinutes(8);
+        seatService.hold(seat.getId(), second);
+
+        // 같은 환불 요청이 다시 오거나 재시도돼도, 그 사이 새로 잡힌 좌석은 그대로다
+        seatService.returnSold(seat.getId(), first);
+
+        Seat current = reload();
+        assertThat(current.getStatus()).isEqualTo(SeatStatus.HOLD);
+        assertThat(current.isHeldWith(second)).isTrue();
+    }
+
+    @Test
     void releaseOnAnAlreadyFreeSeatIsHarmless() {
         seatService.release(seat.getId(), LocalDateTime.now().plusMinutes(5));
 
