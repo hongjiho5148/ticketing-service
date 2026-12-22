@@ -22,6 +22,7 @@ import {
   timeline,
 } from "./report.mjs";
 import { countViolations, newViolations } from "./invariants.mjs";
+import { classifyPayments } from "./payments.mjs";
 
 const pt = (t, status, msValue = 100, name = "reserve") => ({ t, status, ms: msValue, name });
 
@@ -351,4 +352,27 @@ test("보고서: crash 모드는 Docker가 60초 안에 되살렸는지를 따�
     alerts: { RedisDown: base + 20_000 }, serverMetrics: null, invariants: { remaining: {}, firstSeen: {}, waitedSec: 0 },
   });
   assert.doesNotMatch(other, /사람 손 없이 되살아난다/);
+});
+
+test("결제 분류: 결제사에서 환불됐는데 주문이 PAID로 남은 것은 정리 안 된 것으로 센다", () => {
+  const fake = {
+    a: { status: "PAID" },
+    b: { status: "CANCELLED" },
+    c: { status: "CANCELLED" },
+    d: { status: "CANCELLED" },
+    e: { status: "PAID" },
+  };
+  const result = classifyPayments(fake, { a: "PAID", b: "CANCELLED", c: "PAID", d: "PARTIALLY_REFUNDED", e: "PENDING" });
+  assert.equal(result.total, 5);
+  assert.equal(result.completed, 1);
+  assert.equal(result.refunded, 2); // b, d
+  assert.deepEqual(result.unresolved.sort(), ["c", "e"]);
+  assert.equal(result.byOrderStatus["환불됐는데 주문 PAID"], 1);
+  assert.equal(result.byOrderStatus.PENDING, 1);
+});
+
+test("결제 분류: 주문을 찾을 수 없는 환불도 정리 안 된 것이다", () => {
+  const result = classifyPayments({ x: { status: "CANCELLED" } }, {});
+  assert.deepEqual(result.unresolved, ["x"]);
+  assert.equal(result.byOrderStatus["환불됐는데 주문 없음"], 1);
 });
