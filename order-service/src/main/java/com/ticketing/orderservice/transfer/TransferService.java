@@ -9,6 +9,8 @@ import com.ticketing.orderservice.eventclient.dto.SeatDetailResponse;
 import com.ticketing.orderservice.order.OrderRepository;
 import com.ticketing.orderservice.order.OrderStatus;
 import com.ticketing.orderservice.order.Orders;
+import com.ticketing.orderservice.payment.Payment;
+import com.ticketing.orderservice.payment.PaymentRepository;
 import com.ticketing.orderservice.ticket.TicketRepository;
 import com.ticketing.orderservice.transfer.dto.TransferResponse;
 import java.time.LocalDateTime;
@@ -39,6 +41,7 @@ public class TransferService {
     private final OrderRepository orderRepository;
     private final TicketRepository ticketRepository;
     private final TicketTransferRepository transferRepository;
+    private final PaymentRepository paymentRepository;
     private final TransferPolicy policy;
     private final AuthServiceClient authServiceClient;
     private final EventServiceClient eventServiceClient;
@@ -48,6 +51,7 @@ public class TransferService {
             OrderRepository orderRepository,
             TicketRepository ticketRepository,
             TicketTransferRepository transferRepository,
+            PaymentRepository paymentRepository,
             TransferPolicy policy,
             AuthServiceClient authServiceClient,
             EventServiceClient eventServiceClient,
@@ -55,6 +59,7 @@ public class TransferService {
         this.orderRepository = orderRepository;
         this.ticketRepository = ticketRepository;
         this.transferRepository = transferRepository;
+        this.paymentRepository = paymentRepository;
         this.policy = policy;
         this.authServiceClient = authServiceClient;
         this.eventServiceClient = eventServiceClient;
@@ -72,6 +77,10 @@ public class TransferService {
         }
         if (!policy.isOpen(order, LocalDateTime.now()) || ticketRepository.existsByOrderId(orderId)) {
             throw new ApiException(ErrorCode.TRANSFER_CLOSED);
+        }
+        // 환불하기로 하고 아직 끝내지 못한 티켓이다. 지금 넘기면 환불이 끝날 때 남의 티켓이 취소된다.
+        if (paymentRepository.findByOrderId(orderId).map(Payment::hasPendingRefund).orElse(false)) {
+            throw new ApiException(ErrorCode.TRANSFER_NOT_ALLOWED);
         }
         if (transferRepository.existsByPendingOrderId(orderId)) {
             throw new ApiException(ErrorCode.TRANSFER_ALREADY_PENDING);

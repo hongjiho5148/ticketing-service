@@ -54,6 +54,14 @@ public class Payment {
 
     private LocalDateTime refundedAt;
 
+    // 환불하겠다는 기록이다. 결제사와 예약 서비스를 부르기 전에 먼저 커밋해서, 호출 도중 서버가 죽어도 어디까지
+    // 하려던 것인지 남는다(OrderService.cancelOrder 참고). refundedAt이 채워지면 끝난 것이다.
+    private LocalDateTime refundRequestedAt;
+
+    private Integer refundRequestedAmount;
+
+    private Integer refundRequestedPercent;
+
     public Payment(
             Orders order, String method, String portonePaymentId, PaymentStatus status, Integer amount, LocalDateTime paidAt) {
         this.order = order;
@@ -62,6 +70,18 @@ public class Payment {
         this.status = status;
         this.amount = amount;
         this.paidAt = paidAt;
+    }
+
+    /** 환불을 하기로 했다는 기록. 금액과 비율을 여기 고정해서, 이어서 할 때도 고객이 동의한 금액 그대로 환불한다. */
+    public void requestRefund(int amount, int percent) {
+        this.refundRequestedAt = LocalDateTime.now();
+        this.refundRequestedAmount = amount;
+        this.refundRequestedPercent = percent;
+    }
+
+    /** 환불을 하기로 했지만 아직 끝내지 못했다. */
+    public boolean hasPendingRefund() {
+        return refundRequestedAt != null && refundedAt == null;
     }
 
     public void markRefunded(int refundedAmount) {

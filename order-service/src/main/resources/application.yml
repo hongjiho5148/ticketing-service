@@ -87,6 +87,10 @@ payment:
   reconcile-sweep-cron: "0 * * * * *"
   # 홀드(5분)에 결제창을 열어 둔 경우를 위한 넉넉한 여유를 더한 값이다. 그보다 오래된 미결제 주문은 보지 않는다.
   reconcile-lookback-minutes: 60
+  # 환불을 하기로 하고 끝내지 못한 건은 이만큼 지나야 스윕이 이어받는다. 그 전에는 요청 스레드가 하고 있을 수 있다.
+  refund-resume-after-seconds: 30
+  # 이어받는 기간. 끝나지 않은 환불은 드물어서 길게 잡는다.
+  refund-resume-lookback-hours: 24
 
 event:
   service:
