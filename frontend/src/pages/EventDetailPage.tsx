@@ -38,6 +38,27 @@ import type { ApiErrorBody, AvailableCoupon, EventDetail, Order, Reservation, Re
 
 const GRADE_ORDER = ["VIP", "R", "S"];
 
+// 응답이 아예 없거나(네트워크, 시간 초과) 서버가 잠시 못 받는(502~504) 경우다. 이때는 요청이 서버에 닿았는지도 알 수 없다.
+function isTransientFailure(err: unknown): boolean {
+  if (!isAxiosError(err)) return false;
+  const status = err.response?.status;
+  return status === undefined || status === 502 || status === 503 || status === 504;
+}
+
+// PG 결제가 끝난 뒤의 확인 호출이다. 돈은 이미 나갔는데 이 호출이 일시적으로 실패했다고 바로 포기하면 안 된다. 서버는
+// 같은 paymentId로의 재시도를 받아 주므로(이미 확정됐으면 그 결과를 돌려준다) 몇 번 더 시도한다.
+async function confirmPayment(orderId: number, paymentId: string) {
+  const delaysMs = [1000, 2000, 3000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await payOrder(orderId, paymentId);
+    } catch (err) {
+      if (!isTransientFailure(err) || attempt >= delaysMs.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+    }
+  }
+}
+
 export function EventDetailPage() {
   const { eventId } = useParams<{ eventId: string }>();
   const { user } = useAuth();
@@ -71,6 +92,8 @@ export function EventDetailPage() {
   const [openedByClock, setOpenedByClock] = useState(false);
   // 구매자 확인 체크박스다. 새 예약마다 다시 묻는다.
   const [identityConfirmed, setIdentityConfirmed] = useState(false);
+  // 결제는 끝났는데 서버 확인이 계속 실패한 상태다. 이때 다시 결제하면 이중 결제가 된다.
+  const [isPaymentUnconfirmed, setIsPaymentUnconfirmed] = useState(false);
 
   const [isWishlisted, setIsWishlisted] = useState(false);
   const [isTogglingWishlist, setIsTogglingWishlist] = useState(false);
@@ -264,6 +287,7 @@ export function EventDetailPage() {
     setIsProcessing(true);
     try {
       const created = await createReservation(selectedSeat.id, passToken);
+      setIsPaymentUnconfirmed(false);
       setReservation(created);
       setQueueNotice(null);
     } catch (err) {
@@ -448,7 +472,20 @@ export function EventDetailPage() {
 
       // PG 팝업은 끝났다는 것만 알려 줄 뿐 실제로 성공했는지는 알려 주지 않는다. 백엔드가
       // PortOne 서버에서 다시 확인한 뒤에야 믿는다.
-      const verified = await payOrder(currentOrder.orderId, paymentResult.paymentId);
+      let verified;
+      try {
+        verified = await confirmPayment(currentOrder.orderId, paymentResult.paymentId);
+      } catch (err) {
+        if (isAxiosError<ApiErrorBody>(err) && err.response?.data?.code === "ORDER_ALREADY_PAID") {
+          // 앞선 확인 요청이 서버에서는 끝났는데 응답만 잃었다. 주문이 더는 결제 대기가 아니므로 실제 상태는 주문 내역이 보여 준다.
+          navigate("/tickets?tab=orders");
+          return;
+        }
+        if (!isTransientFailure(err)) throw err;
+        // 결제는 됐을 수 있다. 같은 좌석을 다시 결제하지 않도록 결제 버튼을 막고 안내한다.
+        setIsPaymentUnconfirmed(true);
+        return;
+      }
       if (verified.paymentStatus === "SUCCESS") {
         navigate("/tickets?tab=orders");
         return;
@@ -843,21 +880,31 @@ export function EventDetailPage() {
                   <small>본인인증(PASS 등) 연동 전이라 확인 동의로 대신하고, 동의 내용은 주문에 기록돼요.</small>
                 </span>
               </label>
-              <button
-                type="button"
-                onClick={handleCheckout}
-                disabled={isProcessing || isApplyingBenefit || !identityConfirmed}
-              >
-                주문 및 결제하기
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setIsConfirmingCancel(true)}
-                disabled={isProcessing}
-              >
-                예약 취소
-              </button>
+              {isPaymentUnconfirmed ? (
+                <div className="form-notice" role="alert">
+                  <p>결제 확인이 늦어지고 있어요. 이미 결제됐다면 주문 내역에 곧 반영돼요. 반영되지 않으면 자동으로 환불돼요.</p>
+                  <p>같은 좌석을 다시 결제하지 마시고, 주문 내역에서 확인해주세요.</p>
+                  <Link to="/tickets?tab=orders">주문 내역 확인하기</Link>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleCheckout}
+                    disabled={isProcessing || isApplyingBenefit || !identityConfirmed}
+                  >
+                    주문 및 결제하기
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setIsConfirmingCancel(true)}
+                    disabled={isProcessing}
+                  >
+                    예약 취소
+                  </button>
+                </>
+              )}
             </div>
           )}
 

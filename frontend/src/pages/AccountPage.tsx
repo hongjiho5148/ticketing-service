@@ -4,6 +4,7 @@ import { changePassword, updateProfile } from "../api/auth";
 import { fetchNotificationPreference, updateNotificationPreference } from "../api/notifications";
 import { fetchAvailableCoupons, fetchCouponHistory } from "../api/coupons";
 import { fetchPoints } from "../api/points";
+import { TextRowsSkeleton } from "../components/Skeleton";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -52,23 +53,34 @@ export function AccountPage() {
   const passwordStrength = getPasswordStrength(newPassword);
 
   const [points, setPoints] = useState<PointSummary | null>(null);
-  const [coupons, setCoupons] = useState<CouponHistoryItem[]>([]);
+  // null은 아직 받지 못했다는 뜻이다. 빈 목록과 구분해서 "내역 없음"이 잠깐 비치지 않게 한다.
+  const [coupons, setCoupons] = useState<CouponHistoryItem[] | null>(null);
   const [availableCoupons, setAvailableCoupons] = useState<AvailableCoupon[]>([]);
 
+  // 탭 머리의 포인트·쿠폰 개수 표시에 필요해서 항상 받는다. 나머지는 그 탭을 열 때 받는다(예전에는 어느 탭이든 4개를 모두 받았다).
   useEffect(() => {
     fetchPoints().then(setPoints).catch(() => undefined);
-    fetchCouponHistory().then(setCoupons).catch(() => undefined);
     fetchAvailableCoupons().then(setAvailableCoupons).catch(() => undefined);
   }, []);
 
+  useEffect(() => {
+    if (tab !== "coupons" || coupons !== null) return;
+    fetchCouponHistory().then(setCoupons).catch(() => setCoupons([]));
+  }, [tab, coupons]);
+
   const [emailOptIn, setEmailOptIn] = useState(true);
+  const [isPrefLoaded, setIsPrefLoaded] = useState(false);
   const [isSavingNotificationPref, setIsSavingNotificationPref] = useState(false);
 
   useEffect(() => {
+    if (tab !== "notifications" || isPrefLoaded) return;
     fetchNotificationPreference()
-      .then((pref) => setEmailOptIn(pref.emailOptIn))
+      .then((pref) => {
+        setEmailOptIn(pref.emailOptIn);
+        setIsPrefLoaded(true);
+      })
       .catch(() => undefined);
-  }, []);
+  }, [tab, isPrefLoaded]);
 
   if (!user) return null;
 
@@ -258,7 +270,7 @@ export function AccountPage() {
                   type="checkbox"
                   checked={emailOptIn}
                   onChange={handleToggleEmailOptIn}
-                  disabled={isSavingNotificationPref}
+                  disabled={isSavingNotificationPref || !isPrefLoaded}
                 />
                 공연 임박 알림, QR 발급 알림을 이메일로 받기
               </label>
@@ -324,7 +336,9 @@ export function AccountPage() {
 
               <section className="account-section">
                 <h2>쿠폰 사용 내역</h2>
-                {coupons.length > 0 ? (
+                {coupons === null ? (
+                  <TextRowsSkeleton rows={2} />
+                ) : coupons.length > 0 ? (
                   <ul className="wallet-list">
                     {coupons.map((c) => (
                       <li key={`${c.code}-${c.orderId}`}>
