@@ -105,6 +105,31 @@ public class SeatInternalService {
         }
     }
 
+    /**
+     * 환불로 취소된 예약의 좌석을 다시 판매할 수 있게 돌려놓는다. 좌석이 바로 그 홀드로 팔린 경우에만 푼다.
+     * {@link #release}는 팔린 좌석을 풀지 않는다. 늦게 온 해제 요청이 팔린 좌석을 풀면 안 되기 때문이다. 환불은 반대로
+     * 팔린 것을 돌려놓는 일이라 따로 둔다. 그렇지 않으면 환불된 좌석이 영영 SOLD로 남는다.
+     * 반복해도 안전하다. 이미 풀렸거나 그 사이 다른 사람이 잡았거나 샀다면(홀드가 다르다) 건드리지 않는다.
+     */
+    public void returnSold(Long seatId, LocalDateTime soldFromHoldExpireAt) {
+        if (soldFromHoldExpireAt == null) {
+            return; // 어느 홀드로 팔렸는지 모르면 남의 좌석을 풀 수 있으므로 아무것도 하지 않는다
+        }
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                Seat seat = seatRepository.findById(seatId).orElseThrow(() -> new ApiException(ErrorCode.SEAT_NOT_FOUND));
+                if (!seat.isSoldFrom(soldFromHoldExpireAt)) {
+                    return;
+                }
+                seat.release();
+                // 취소표다. 대기자에게 알린다(release와 같다).
+                eventPublisher.publishEvent(new SeatsReleasedEvent(seat.getEvent().getId(), 1));
+            });
+        } catch (ObjectOptimisticLockingFailureException e) {
+            // 읽은 뒤 커밋하기 전에 다른 쪽이 좌석을 바꿨다. 우리가 돌려줄 좌석이 더는 아니다.
+        }
+    }
+
     public void sell(Long seatId) {
         sell(seatId, null);
     }
