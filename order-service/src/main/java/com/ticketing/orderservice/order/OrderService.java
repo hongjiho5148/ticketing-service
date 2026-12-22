@@ -36,7 +36,9 @@ import org.slf4j.Logger;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -414,7 +416,10 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public OrderHistoryListResponse getOrders(Long userId, Pageable pageable) {
-        Page<Orders> page = orderRepository.findByUserId(userId, pageable);
+        // 정렬이 없으면 DB가 주는 순서(보통 오래된 것부터)로 나가서, 한 페이지가 20건이라 주문이 21건을 넘으면 가장 최근
+        // 주문이 "더보기" 뒤로 숨는다. 최근 주문부터 보여 준다. id는 생성 순서대로 늘어난다.
+        Pageable newestFirst = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), Sort.by(Sort.Direction.DESC, "id"));
+        Page<Orders> page = orderRepository.findByUserId(userId, newestFirst);
         List<Orders> orders = page.getContent();
 
         List<Long> seatIds = orders.stream().map(Orders::getSeatId).distinct().toList();
