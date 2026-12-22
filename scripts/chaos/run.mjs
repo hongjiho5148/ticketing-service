@@ -155,7 +155,7 @@ async function preflight() {
   let eventId = args.event;
   if (eventId === "auto") {
     const rows = await mysqlRows(`SELECT e.id, COUNT(*) FROM ticketing_event.event e JOIN ticketing_event.seat s ON s.event_id = e.id
-      WHERE e.status = 'OPEN' AND e.start_at > NOW() + INTERVAL ${cfg.payment ? "8 DAY" : "3 HOUR"} AND s.status = 'AVAILABLE'
+      WHERE e.status = 'OPEN' AND e.start_at > NOW() + INTERVAL ${cfg.payment ? "3 DAY" : "3 HOUR"} AND s.status = 'AVAILABLE'
       GROUP BY e.id ORDER BY COUNT(*) DESC LIMIT 1`);
     if (rows.length === 0) {
       good = fail("판매 중이고 좌석이 남은 공연이 없습니다", "scripts/seed_demo_events.sql 로 데모 공연을 만드세요") && good;

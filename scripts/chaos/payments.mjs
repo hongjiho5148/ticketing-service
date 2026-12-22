@@ -55,11 +55,19 @@ export function classifyPayments(fake, orderStatus) {
   const result = { total: 0, completed: 0, refunded: 0, unresolved: [], byOrderStatus: {} };
   for (const [paymentId, payment] of Object.entries(fake)) {
     result.total += 1;
+    const status = orderStatus[paymentId];
     if (payment.status === "CANCELLED") {
-      result.refunded += 1;
+      // 결제사에서 환불됐으면 주문도 취소·환불·실패로 정리돼 있어야 한다. 주문이 PAID로 남아 있으면 돈은 돌려줬는데 표는
+      // 유효한 상태라 같은 좌석을 다시 팔 수 있다(환불 도중 충돌에서 실제로 생겼다). 정리 안 된 것으로 센다.
+      if (status === "CANCELLED" || status === "PARTIALLY_REFUNDED" || status === "FAILED") {
+        result.refunded += 1;
+      } else {
+        result.unresolved.push(paymentId);
+        const key = `환불됐는데 주문 ${status ?? "없음"}`;
+        result.byOrderStatus[key] = (result.byOrderStatus[key] ?? 0) + 1;
+      }
       continue;
     }
-    const status = orderStatus[paymentId];
     if (status === "PAID" || status === "PARTIALLY_REFUNDED") {
       result.completed += 1;
     } else {
