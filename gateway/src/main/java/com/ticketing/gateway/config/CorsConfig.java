@@ -1,5 +1,6 @@
 package com.ticketing.gateway.config;
 
+import java.time.Duration;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -19,6 +20,8 @@ import org.springframework.web.filter.CorsFilter;
 @Configuration
 public class CorsConfig {
 
+    static final Duration PREFLIGHT_MAX_AGE = Duration.ofHours(1);
+
     /** 레이트 리미터(순서 -40)보다 앞에 있으므로 제한된 429 응답에도 CORS 헤더가 실린다. */
     @Bean
     public FilterRegistrationBean<CorsFilter> corsFilter(@Value("${cors.allowed-origins:http://localhost:5173}") String allowedOrigins) {
@@ -27,6 +30,10 @@ public class CorsConfig {
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
         config.setAllowCredentials(true);
+        // 프리플라이트 응답을 브라우저가 기억하는 시간이다. 지정하지 않으면 브라우저 기본값(Chrome은 5초)이라, 프런트와 API의
+        // 주소가 다를 때 API 호출 대부분이 OPTIONS 왕복을 한 번 더 한다. 1시간이면 대부분의 사용 동안 한 번만 한다.
+        // (Chrome은 최대 2시간까지만 인정한다. 허용 오리진을 바꾸면 이미 기억한 브라우저에는 최대 1시간 뒤 반영된다.)
+        config.setMaxAge(PREFLIGHT_MAX_AGE);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);
