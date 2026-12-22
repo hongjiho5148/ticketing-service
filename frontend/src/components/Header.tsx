@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 const MENU_LINKS = [
+  { to: "/tickets", label: "내 티켓" },
   { to: "/transfers", label: "양도함" },
   { to: "/wishlist", label: "찜한 공연" },
   { to: "/account", label: "마이페이지" },
@@ -42,7 +43,7 @@ export function Header() {
     navigate("/login");
   }
 
-  // "공연" stays lit on event detail pages too, so the user always knows which section they're in.
+  // 공연 상세 페이지에서도 "공연"에 불이 켜져 있어서, 사용자가 어느 구역에 있는지 항상 알 수 있다.
   const onEvents = pathname === "/" || pathname.startsWith("/events");
 
   return (
@@ -87,7 +88,12 @@ export function Header() {
                 <div className="user-menu-panel" role="menu">
                   {user.email && <p className="user-menu-email">{user.email}</p>}
                   {MENU_LINKS.map((link) => (
-                    <Link key={link.to} to={link.to} role="menuitem">
+                    <Link
+                      key={link.to}
+                      to={link.to}
+                      role="menuitem"
+                      aria-current={pathname === link.to ? "page" : undefined}
+                    >
                       {link.label}
                     </Link>
                   ))}

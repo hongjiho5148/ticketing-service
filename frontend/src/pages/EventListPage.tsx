@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Link } from "react-router-dom";
+import axios from "axios";
+import { Link, useSearchParams } from "react-router-dom";
 import { fetchEvents } from "../api/events";
 import { EventListSkeleton } from "../components/Skeleton";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -7,7 +8,7 @@ import { dDayLabel, formatShortDate } from "../utils/date";
 import { extractErrorMessage } from "../utils/error";
 import { posterGlyph, posterThemeClass } from "../utils/poster";
 import { CATEGORY_LABEL, CATEGORY_ORDER } from "../utils/category";
-import type { EventCategory, EventStatus, EventSummary } from "../types";
+import type { EventStatus, EventSummary } from "../types";
 
 const PAGE_SIZE = 12;
 
@@ -30,8 +31,25 @@ const STATUS_FILTERS: { label: string; value: EventStatus | undefined }[] = [
   { label: "예매종료", value: "CLOSED" },
 ];
 
+const SORT_DIRS = ["asc", "desc"] as const;
+type SortDir = (typeof SORT_DIRS)[number];
+
+// 주소가 곧 필터 상태다. 공연 상세에 들어갔다가 뒤로 와도, 링크를 공유해도 같은 목록이 열린다.
+// status 파라미터가 없으면 예매중이고, 전체는 "ALL"로 적는다.
+function readFilters(params: URLSearchParams) {
+  const rawStatus = params.get("status");
+  const status: EventStatus | undefined =
+    rawStatus === "ALL" ? undefined : STATUS_FILTERS.find((f) => f.value === rawStatus)?.value ?? "OPEN";
+  const category = CATEGORY_ORDER.find((c) => c === params.get("category"));
+  const sortDir: SortDir = params.get("sort") === "desc" ? "desc" : "asc";
+  return { status, category, keyword: (params.get("q") ?? "").trim(), sortDir };
+}
+
 export function EventListPage() {
   useDocumentTitle("이벤트 목록");
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { status, category, keyword, sortDir } = readFilters(searchParams);
 
   const [events, setEvents] = useState<EventSummary[]>([]);
   const [totalElements, setTotalElements] = useState(0);
@@ -40,49 +58,80 @@ export function EventListPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  const [keywordInput, setKeywordInput] = useState("");
-  const [keyword, setKeyword] = useState("");
-  // Opens on the shows that can be booked now; shows whose sales are over (they start in under two hours or have started)
-  // would otherwise come first when sorted by date. "전체" and "예매종료" are one click away.
-  const [status, setStatus] = useState<EventStatus | undefined>("OPEN");
-  const [category, setCategory] = useState<EventCategory | undefined>(undefined);
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [keywordInput, setKeywordInput] = useState(keyword);
+  const loadMoreRef = useRef<AbortController | null>(null);
 
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function updateFilters(patch: Record<string, string | undefined>) {
+    const next = new URLSearchParams(searchParams);
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined || value === "") next.delete(key);
+      else next.set(key, value);
+    }
+    // 칩을 누를 때마다 기록이 쌓이지 않게 바꿔 끼운다. 뒤로 가기는 이 목록 앞 페이지로 간다.
+    setSearchParams(next, { replace: true });
+  }
 
   // 검색창을 디바운스해서 키를 누를 때마다 요청을 보내지 않는다.
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => setKeyword(keywordInput.trim()), 300);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [keywordInput]);
+    const id = setTimeout(() => {
+      const trimmed = keywordInput.trim();
+      if (trimmed !== keyword) {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            if (trimmed) next.set("q", trimmed);
+            else next.delete("q");
+            return next;
+          },
+          { replace: true },
+        );
+      }
+    }, 300);
+    return () => clearTimeout(id);
+  }, [keywordInput, keyword, setSearchParams]);
 
+  // 필터가 바뀌면 이전 요청은 취소한다. 늦게 도착한 이전 응답이 최신 결과를 덮어쓰지 못하게 한다.
   useEffect(() => {
+    const controller = new AbortController();
+    loadMoreRef.current?.abort();
     setIsLoading(true);
     setError(null);
-    fetchEvents({ status, category, keyword: keyword || undefined, sortDir, page: 0, size: PAGE_SIZE })
+    fetchEvents({ status, category, keyword: keyword || undefined, sortDir, page: 0, size: PAGE_SIZE }, controller.signal)
       .then((res) => {
         setEvents(res.content);
         setTotalElements(res.totalElements);
         setPage(0);
+        setIsLoading(false);
       })
-      .catch((err) => setError(extractErrorMessage(err)))
-      .finally(() => setIsLoading(false));
+      .catch((err) => {
+        if (axios.isCancel(err)) return;
+        setError(extractErrorMessage(err));
+        setIsLoading(false);
+      });
+    return () => controller.abort();
   }, [status, category, keyword, sortDir]);
 
   function handleLoadMore() {
     const nextPage = page + 1;
+    const controller = new AbortController();
+    loadMoreRef.current?.abort();
+    loadMoreRef.current = controller;
     setIsLoadingMore(true);
-    fetchEvents({ status, category, keyword: keyword || undefined, sortDir, page: nextPage, size: PAGE_SIZE })
+    fetchEvents(
+      { status, category, keyword: keyword || undefined, sortDir, page: nextPage, size: PAGE_SIZE },
+      controller.signal,
+    )
       .then((res) => {
         setEvents((prev) => [...prev, ...res.content]);
         setTotalElements(res.totalElements);
         setPage(nextPage);
+        setIsLoadingMore(false);
       })
-      .catch((err) => setError(extractErrorMessage(err)))
-      .finally(() => setIsLoadingMore(false));
+      .catch((err) => {
+        if (axios.isCancel(err)) return;
+        setError(extractErrorMessage(err));
+        setIsLoadingMore(false);
+      });
   }
 
   const hasMore = events.length < totalElements;
@@ -112,7 +161,7 @@ export function EventListPage() {
             role="tab"
             aria-selected={category === c}
             className={`category-tab ${category === c ? "active" : ""}`}
-            onClick={() => setCategory(c)}
+            onClick={() => updateFilters({ category: c })}
           >
             {c ? CATEGORY_LABEL[c] : "전체 장르"}
           </button>
@@ -133,19 +182,19 @@ export function EventListPage() {
               key={f.label}
               type="button"
               className={`filter-chip ${status === f.value ? "active" : ""}`}
-              onClick={() => setStatus(f.value)}
+              onClick={() => updateFilters({ status: f.value ?? "ALL" })}
             >
               {f.label}
             </button>
           ))}
         </div>
-        <select className="event-sort" value={sortDir} onChange={(e) => setSortDir(e.target.value as "asc" | "desc")}>
+        <select className="event-sort" value={sortDir} onChange={(e) => updateFilters({ sort: e.target.value === "desc" ? "desc" : undefined })}>
           <option value="asc">공연일 빠른순</option>
           <option value="desc">공연일 늦은순</option>
         </select>
       </div>
 
-      {isLoading ? (
+      {isLoading && events.length === 0 ? (
         <EventListSkeleton />
       ) : error ? (
         <p className="form-error">{error}</p>
@@ -153,7 +202,7 @@ export function EventListPage() {
         <p className="page-status">조건에 맞는 이벤트가 없습니다.</p>
       ) : (
         <>
-          <ul className="event-list">
+          <ul className={`event-list ${isLoading ? "is-refreshing" : ""}`} aria-busy={isLoading}>
             {events.map((event, index) => {
               const glyph = posterGlyph(event.title);
               return (

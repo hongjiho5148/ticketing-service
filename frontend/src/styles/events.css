@@ -776,3 +776,10 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+/* 필터를 바꾸는 동안 이전 목록을 지우지 않고 흐리게만 둔다. 스켈레톤으로 바뀌며 화면이 출렁이는 것을 막는다. */
+.event-list.is-refreshing {
+  opacity: 0.5;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}

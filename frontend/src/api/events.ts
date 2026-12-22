@@ -13,8 +13,9 @@ export function fetchEvents(
     page?: number;
     size?: number;
   } = {},
+  signal?: AbortSignal,
 ) {
-  return apiClient.get<EventListResponse>("/events", { params }).then((res) => res.data);
+  return apiClient.get<EventListResponse>("/events", { params, signal }).then((res) => res.data);
 }
 
 export function fetchEventDetail(eventId: number) {
