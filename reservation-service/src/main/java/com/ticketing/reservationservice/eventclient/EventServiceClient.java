@@ -55,6 +55,17 @@ public class EventServiceClient {
                 ErrorCode.SEAT_NOT_FOUND, true);
     }
 
+    /** 환불로 취소된 예약의 좌석을 돌려놓는다. 좌석이 {@code holdExpireAt}의 홀드로 팔린 경우에만 풀린다. */
+    public void returnSold(Long seatId, LocalDateTime holdExpireAt) {
+        call(() -> remote.rest()
+                        .post()
+                        .uri("/internal/seats/{id}/return-sold", seatId)
+                        .body(new ReleaseSeatRequest(holdExpireAt))
+                        .retrieve()
+                        .toBodilessEntity(),
+                ErrorCode.SEAT_NOT_FOUND, true);
+    }
+
     /** 좌석이 아직 {@code holdExpireAt}에 끝나는 그 홀드에 잡혀 있을 때만 좌석을 판매 처리한다. 아니면 HOLD_EXPIRED다. */
     public void sell(Long seatId, LocalDateTime holdExpireAt) {
         call(() -> remote.rest()

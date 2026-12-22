@@ -49,6 +49,13 @@ public class SeatInternalController {
         return ResponseEntity.ok().build();
     }
 
+    /** 환불된 예약의 좌석을 되돌린다. 본문의 holdExpireAt은 좌석이 팔릴 때 쓴 홀드이고, 그 홀드로 팔린 좌석만 푼다. */
+    @PostMapping("/{seatId}/return-sold")
+    public ResponseEntity<Void> returnSold(@PathVariable Long seatId, @RequestBody ReleaseSeatRequest request) {
+        seatInternalService.returnSold(seatId, request.holdExpireAt());
+        return ResponseEntity.ok().build();
+    }
+
     /** 본문은 선택이다. 없으면 좌석을 조건 없이 판매 처리한다(옛 호출자를 위해 남겨 두었다). */
     @PostMapping("/{seatId}/sell")
     public ResponseEntity<Void> sell(
