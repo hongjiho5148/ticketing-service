@@ -220,6 +220,42 @@ export function autoRecoveryCriterion(chaos) {
   };
 }
 
+/** 결제 시험의 보고서 절. 시험이 쓴 가짜 결제사의 조건도 같이 적어서 숫자를 잘못 읽지 않게 한다. */
+export function paymentSection(payments, faultAppliedMs = null) {
+  const lines = ["## 결제 (가짜 결제사 기준)", ""];
+  lines.push(`- 결제사에 기록된 결제 ${payments.total}건: 주문 완료 ${payments.completed}, 환불 ${payments.refunded}, 안 풀림 ${payments.unresolved.length}`);
+  lines.push(`- 가짜 결제사 조회 지연: ${payments.latencyMs}ms(시험이 넣은 값. 실제 결제사의 응답 시간이 아니다)`);
+  if (payments.timeline?.length) {
+    const first = payments.timeline[0];
+    lines.push(`- 부하가 끝난 직후 안 풀린 결제 ${first.unresolved}건 -> ${payments.zeroAtMs !== null ? `${((payments.zeroAtMs - first.atMs) / 1000).toFixed(0)}초 뒤 0건` : "끝까지 남음"}`);
+  }
+  if (payments.unresolved.length) {
+    const byStatus = Object.entries(payments.byOrderStatus ?? {}).map(([s, n]) => `${s} ${n}건`).join(", ");
+    lines.push(`- 끝까지 남은 결제의 주문 상태: ${byStatus}`, `- 예: ${payments.unresolved.slice(0, 3).join(", ")}`);
+  }
+  if (faultAppliedMs !== null && payments.zeroAtMs !== null) {
+    lines.push(`- 충돌 후 ${((payments.zeroAtMs - faultAppliedMs) / 1000).toFixed(0)}초에 안 풀린 결제가 0건이 됨`);
+  }
+  lines.push("");
+  return lines;
+}
+
+/**
+ * 결제 도중 장애 시험(--payment)의 합격 기준: 결제사에서 돈을 받은 결제가 모두 "주문 완료"나 "환불"로 정리됐는가.
+ * 기다려도 정리되지 않고 남은 결제가 있으면 고객이 돈만 내고 주문이 없는 것이라 불합격이다.
+ * @param payments settlePayments의 결과 + faultAppliedMs(충돌 시각, 없으면 null)
+ */
+export function paymentCriterion(payments, faultAppliedMs = null) {
+  const left = payments.unresolved.length;
+  const zeroAfter =
+    payments.zeroAtMs !== null && faultAppliedMs !== null ? ` (충돌 후 ${((payments.zeroAtMs - faultAppliedMs) / 1000).toFixed(0)}초에 0건)` : "";
+  return {
+    name: "돈을 낸 결제가 모두 주문 완료나 환불로 정리된다",
+    detail: `결제 ${payments.total}건: 완료 ${payments.completed}, 환불 ${payments.refunded}, 안 풀림 ${left}${left === 0 ? zeroAfter : ""}`,
+    pass: left === 0,
+  };
+}
+
 export function buildReport({ meta, chaos, points, alerts, serverMetrics, invariants }) {
   const marks = { faultStartMs: chaos.faultStartMs, restoreStartMs: chaos.restoreStartMs, readyMs: chaos.readyMs };
   const byPhase = Object.fromEntries(PHASES.map((p) => [p, points.filter((pt) => phaseOf(pt.t, marks) === p)]));
@@ -266,6 +302,7 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
       pass: recovery !== null && recovery <= 60,
     },
     ...(chaos.mode === "crash" ? [autoRecoveryCriterion(chaos)] : []),
+    ...(meta.payments ? [paymentCriterion(meta.payments, chaos.faultAppliedMs)] : []),
     {
       name: "데이터 정합성 위반이 새로 생기지 않는다",
       detail: invariants ? `새 위반 ${remainingCount}건` : "검사 결과 없음",
@@ -327,6 +364,8 @@ export function buildReport({ meta, chaos, points, alerts, serverMetrics, invari
     for (const [label, value] of Object.entries(serverMetrics)) lines.push(`| ${label} | ${value === null ? "-" : Number(value).toFixed(2)} |`);
     lines.push("");
   }
+
+  if (meta.payments) lines.push(...paymentSection(meta.payments, chaos.faultAppliedMs));
 
   lines.push("## 데이터 정합성", "");
   if (invariants) {
@@ -395,6 +434,7 @@ export function buildBaselineReport({ meta, points, alerts, serverMetrics, invar
   }
 
   lines.push("## 데이터 정합성", "");
+  if (meta.payments) lines.push(...paymentSection(meta.payments), "");
   if (invariants) {
     lines.push(`시험 전 기준선에 없던 새 위반: **${remainingCount}건**`);
     for (const [id, keys] of Object.entries(remaining)) if (keys.length) lines.push(`- ${id}: ${keys.length}건 (예: ${keys.slice(0, 5).join(", ")})`);

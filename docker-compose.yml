@@ -148,6 +148,8 @@ services:
       DB_PASSWORD: ticketing
       EVENT_SERVICE_URI: http://event-service:8080
       RESERVATION_SERVICE_URI: http://reservation-service:8080
+      # 장애 시험(--payment)이 진짜 결제사 대신 가짜 결제사를 가리키게 할 때만 바꾼다. 평소에는 실제 PortOne이다.
+      PORTONE_API_BASE_URL: ${PORTONE_API_BASE_URL:-https://api.portone.io}
     expose:
       - "8080"
 

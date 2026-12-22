@@ -14,6 +14,7 @@ import { pipeline } from "node:stream/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { FAKE_PORTONE_URL, settlePayments, startFakePortone, stopFakePortone } from "./payments.mjs";
 import { COMPOSE_NETWORK, TARGETS, containerOf, docker, iso, mysqlRows, promQuery, redisCli, slackCounters, sleep, vmClockOffsetMs } from "./lib.mjs";
 import { MODES, runFault } from "./inject.mjs";
 import { checkWithSettle, countViolations, runChecks } from "./invariants.mjs";
@@ -37,6 +38,9 @@ const { values: args } = parseArgs({
     label: { type: "string" },
     baseline: { type: "boolean", default: false }, // 장애 없이 같은 부하만 돌려 정상 상태 수치를 잰다
     "preflight-only": { type: "boolean", default: false },
+    payment: { type: "boolean", default: false }, // 부하에 결제(가짜 결제사)를 넣고, 끝난 뒤 "돈 받고 주문 안 된 건"을 검사한다
+    "payment-latency": { type: "string", default: "1000" }, // 가짜 결제사의 조회 응답 지연(ms). 결제 확인을 기다리는 동안 죽을 틈을 넓힌다
+    "payment-settle": { type: "string", default: "600" }, // 안 풀린 결제가 정리되기를 기다리는 최대 시간(초)
   },
 });
 const BASELINE = args.baseline;
@@ -52,6 +56,9 @@ const cfg = {
   reqTimeout: args["req-timeout"],
   capacity: Number(args.capacity),
   settle: Number(args.settle),
+  payment: args.payment,
+  paymentLatency: Number(args["payment-latency"]),
+  paymentSettle: Number(args["payment-settle"]),
 };
 cfg.label = args.label ?? (BASELINE ? "baseline" : `${cfg.target}-${cfg.mode}`);
 
@@ -115,6 +122,13 @@ async function preflight() {
     else good = fail(`${container}: ${name}=${value}`, "RATE_LIMIT_ENABLED=false CAPTCHA_ENABLED=false docker compose up -d gateway auth-service backend") && good;
   }
 
+  // 2-1. 결제 시험이면 order-service가 진짜 결제사가 아니라 가짜 결제사를 가리켜야 한다(진짜 결제사를 건드리면 안 된다)
+  if (cfg.payment) {
+    const base = await envOf("ticketing-order-service", "PORTONE_API_BASE_URL");
+    if (base === FAKE_PORTONE_URL) ok(`ticketing-order-service: PORTONE_API_BASE_URL=${base}`);
+    else good = fail(`ticketing-order-service: PORTONE_API_BASE_URL=${base ?? "(없음)"}`, `PORTONE_API_BASE_URL=${FAKE_PORTONE_URL} docker compose up -d order-service`) && good;
+  }
+
   // 3. 모든 서비스를 Prometheus가 수집하고 있는가, 이미 울리는 알림은 없는가
   try {
     const down = (await promQuery("up == 0")).map((r) => r.metric.service ?? r.metric.job);
@@ -141,7 +155,7 @@ async function preflight() {
   let eventId = args.event;
   if (eventId === "auto") {
     const rows = await mysqlRows(`SELECT e.id, COUNT(*) FROM ticketing_event.event e JOIN ticketing_event.seat s ON s.event_id = e.id
-      WHERE e.status = 'OPEN' AND e.start_at > NOW() + INTERVAL 3 HOUR AND s.status = 'AVAILABLE'
+      WHERE e.status = 'OPEN' AND e.start_at > NOW() + INTERVAL ${cfg.payment ? "8 DAY" : "3 HOUR"} AND s.status = 'AVAILABLE'
       GROUP BY e.id ORDER BY COUNT(*) DESC LIMIT 1`);
     if (rows.length === 0) {
       good = fail("판매 중이고 좌석이 남은 공연이 없습니다", "scripts/seed_demo_events.sql 로 데모 공연을 만드세요") && good;
@@ -217,6 +231,11 @@ async function main() {
   const vmOffsetMs = await vmClockOffsetMs();
   console.log(`시계 차이(Docker VM - 호스트): ${vmOffsetMs}ms`);
 
+  if (cfg.payment) {
+    await startFakePortone({ latencyMs: cfg.paymentLatency });
+    console.log(`가짜 결제사 시작(조회 지연 ${cfg.paymentLatency}ms)`);
+  }
+
   console.log("\n== 정합성 기준선");
   const baseline = await runChecks({ capacity: cfg.capacity });
   writeFileSync(join(dir, "baseline.json"), JSON.stringify(baseline, null, 2));
@@ -232,6 +251,7 @@ async function main() {
     "run", "--rm", "--name", k6Name, "--network", COMPOSE_NETWORK, "--ulimit", "nofile=65536:65536",
     "-e", "BASE_URL=http://nginx/api", "-e", `EVENT_ID=${checked.eventId}`, "-e", `VUS=${cfg.users}`,
     "-e", `DURATION=${cfg.duration}s`, "-e", `ACCOUNT_PREFIX=${cfg.prefix}`, "-e", `REQ_TIMEOUT=${cfg.reqTimeout}`,
+    ...(cfg.payment ? ["-e", "PAY=1", "-e", `FAKE_PORTONE_URL=${FAKE_PORTONE_URL}`] : []),
     "-v", `${join(ROOT, "loadtest")}:/scripts:ro`, "-v", `${dir}:/results`,
     "grafana/k6", "run", "--out", "json=/results/k6.json", "/scripts/chaos_flow.js",
   ];
@@ -270,6 +290,12 @@ async function main() {
   await k6Done;
   if (k6.code !== 0) warn(`k6가 종료 코드 ${k6.code}로 끝났습니다. 출력 끝부분:\n${k6.tail()}`);
 
+  let payments = null;
+  if (cfg.payment) {
+    console.log("\n== 결제 검사 (서비스의 결제 대사와 고객 재시도가 정리하는 시간을 기다립니다)");
+    payments = { ...(await settlePayments({ settleSec: cfg.paymentSettle, log: (m) => console.log(`  ${m}`) })), latencyMs: cfg.paymentLatency };
+  }
+
   console.log("\n== 정합성 검사 (서비스가 스스로 정리하는 시간을 기다립니다)");
   const invariants = await checkWithSettle({ baseline, settleSec: cfg.settle, capacity: cfg.capacity, log: (m) => console.log(`  ${m}`) });
   const slackAfter = await slackCounters();
@@ -282,6 +308,7 @@ async function main() {
     vmOffsetMs,
     config: { users: cfg.users, durationSec: cfg.duration, event: checked.eventId, reqTimeout: cfg.reqTimeout, faultAt: cfg.faultAt, faultFor: cfg.faultFor },
     invariants: { remaining: invariants.remaining, firstSeen: invariants.firstSeen, waitedSec: invariants.waitedSec },
+    ...(payments ? { payments } : {}),
     slack: { before: slackBefore, after: slackAfter },
   };
   writeFileSync(join(dir, "meta.json"), JSON.stringify(meta, null, 2));
@@ -305,7 +332,10 @@ async function main() {
   console.log(`\n전체 보고서: ${join(dir, "report.md")}`);
 }
 
-main().catch((e) => {
-  console.error(`\n오류: ${e.message}`);
-  process.exit(1);
-});
+main()
+  .then(() => (cfg.payment && !args["preflight-only"] ? stopFakePortone() : null))
+  .catch(async (e) => {
+    console.error(`\n오류: ${e.message}`);
+    if (cfg.payment) await stopFakePortone();
+    process.exit(1);
+  });

@@ -18,6 +18,10 @@ const DURATION = __ENV.DURATION || "240s";
 const ACCOUNT_PREFIX = __ENV.ACCOUNT_PREFIX || "spike"; // seed_spike_users.sql이 만드는 계정(spike1~spikeN)
 const REQ_TIMEOUT = __ENV.REQ_TIMEOUT || "20s";
 const QUEUE_POLL_LIMIT = Number(__ENV.QUEUE_POLL_LIMIT || 30); // 입장을 이만큼(0.3초 단위) 기다려도 안 되면 이번 회차는 포기
+// PAY=1이면 예약 뒤에 결제까지 한다(주문 만들기 -> 본인 확인 -> 결제 의도 -> 결제 -> 환불). 결제사는 FAKE_PORTONE_URL의 가짜 서버다.
+const PAY = __ENV.PAY === "1";
+const FAKE_PORTONE_URL = __ENV.FAKE_PORTONE_URL || "http://chaos-fake-portone:9099";
+const PAY_RETRIES = Number(__ENV.PAY_RETRIES || 3); // 결제 요청이 서버 오류나 시간 초과로 끝나면 같은 결제 id로 이만큼 다시 시도한다
 
 export const options = {
   scenarios: {
@@ -136,8 +140,44 @@ export default function (data) {
     tagged("reserve", json(token, { "X-Pass-Token": passToken })),
   );
   if (reserve.status === 201) {
-    // 바로 취소해서 좌석을 돌려놓는다. 좌석이 계속 돌아야 같은 부하를 끝까지 유지할 수 있다.
-    http.del(`${BASE_URL}/reservations/${reserve.json("reservationId")}`, null, tagged("cancel", json(token)));
+    if (PAY) {
+      payAndRefund(token, reserve.json("reservationId"));
+    } else {
+      // 바로 취소해서 좌석을 돌려놓는다. 좌석이 계속 돌아야 같은 부하를 끝까지 유지할 수 있다.
+      http.del(`${BASE_URL}/reservations/${reserve.json("reservationId")}`, null, tagged("cancel", json(token)));
+    }
   }
   sleep(0.2);
+}
+
+// 결제까지 하는 회차. 서버가 결제 도중 죽으면 고객은 같은 결제 id로 다시 시도한다(결제 화면의 "다시 시도"와 같다).
+// 끝까지 안 되면 그대로 떠난다. 그 주문은 서비스가 스스로 정리해야 하고, 그것을 보는 것이 이 시험의 목적이다.
+function payAndRefund(token, reservationId) {
+  const order = http.post(`${BASE_URL}/orders`, JSON.stringify({ reservationId }), tagged("order_create", json(token)));
+  if (order.status !== 200 && order.status !== 201) {
+    http.del(`${BASE_URL}/reservations/${reservationId}`, null, tagged("cancel", json(token)));
+    return;
+  }
+  const orderId = order.json("orderId");
+  http.post(`${BASE_URL}/orders/${orderId}/verify-identity`, JSON.stringify({ agreed: true }), tagged("order_verify", json(token)));
+  const intent = http.post(`${BASE_URL}/orders/${orderId}/payment-intent`, null, tagged("payment_intent", json(token)));
+  if (intent.status !== 200) return;
+  const paymentId = intent.json("paymentId");
+
+  // 고객이 결제창에서 돈을 냈다. 가짜 결제사에 기록해 둔다(setup_로 시작하는 이름은 보고서가 사용자 요청으로 세지 않는다).
+  http.post(
+    `${FAKE_PORTONE_URL}/__register`,
+    JSON.stringify({ paymentId, amount: intent.json("amount") }),
+    { headers: { "Content-Type": "application/json" }, tags: { name: "setup_fake_register" }, timeout: REQ_TIMEOUT },
+  );
+
+  let pay = http.post(`${BASE_URL}/orders/${orderId}/payment`, JSON.stringify({ paymentId }), tagged("payment", json(token)));
+  for (let attempt = 1; attempt <= PAY_RETRIES && (pay.status === 0 || pay.status >= 500); attempt++) {
+    sleep(2);
+    pay = http.post(`${BASE_URL}/orders/${orderId}/payment`, JSON.stringify({ paymentId }), tagged("payment_retry", json(token)));
+  }
+  if (pay.status === 200) {
+    // 결제가 끝났다. 환불로 좌석을 돌려놓는다(좌석이 계속 돌아야 같은 부하를 끝까지 유지할 수 있다).
+    http.del(`${BASE_URL}/orders/${orderId}`, null, tagged("order_refund", json(token)));
+  }
 }
