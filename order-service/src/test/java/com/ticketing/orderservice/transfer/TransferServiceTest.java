@@ -49,6 +49,7 @@ class TransferServiceTest {
     @Autowired private OrderRepository orderRepository;
     @Autowired private TicketRepository ticketRepository;
     @Autowired private TicketTransferRepository transferRepository;
+    @Autowired private com.ticketing.orderservice.payment.PaymentRepository paymentRepository;
     @PersistenceContext private EntityManager em;
 
     @MockitoBean private AuthServiceClient authServiceClient;
@@ -93,6 +94,17 @@ class TransferServiceTest {
     private void expectError(Runnable action, ErrorCode code) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(ApiException.class,
                 e -> assertThat(e.getErrorCode()).isEqualTo(code));
+    }
+
+    @Test
+    void aTicketWhoseRefundIsUnfinishedCannotBeTransferred() {
+        Orders order = paidOrder();
+        com.ticketing.orderservice.payment.Payment payment = paymentRepository.save(new com.ticketing.orderservice.payment.Payment(
+                order, "CARD", "pay-t-" + SEQ.incrementAndGet(), com.ticketing.orderservice.payment.PaymentStatus.SUCCESS, 10000,
+                LocalDateTime.now()));
+        payment.requestRefund(10000, 100); // 환불하기로 했지만 아직 끝나지 않았다
+
+        expectError(() -> transfers.create(sellerId, order.getId(), "buyer@example.com"), ErrorCode.TRANSFER_NOT_ALLOWED);
     }
 
     @Test

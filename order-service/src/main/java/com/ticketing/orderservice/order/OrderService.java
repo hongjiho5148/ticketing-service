@@ -317,11 +317,53 @@ public class OrderService {
      * 결제된 주문을 취소하고 {@link RefundPolicy}에 따라 PortOne으로 환불한다. 공연이 한참 남았을 때는
      * 전액, 가까워질수록 줄어드는 비율, 마지막 하루 안에서는 환불하지 않는다.
      *
+     * <p>하나의 트랜잭션이 아니다. 예전에는 PortOne 환불과 예약 취소를 먼저 부르고 주문·결제 상태는 마지막에
+     * 한 번에 커밋했는데, 그 사이에 서버가 죽으면 돈과 좌석은 돌려줬는데 주문은 PAID로 남아서 같은 좌석을
+     * 다시 팔 수 있었다(결제 도중 충돌 시험에서 확인). 지금은 세 단계다.
+     * <ol>
+     *   <li>"환불하겠다"는 기록(금액과 비율 포함)을 먼저 커밋한다.</li>
+     *   <li>PortOne 환불과 예약 취소를 부른다. 둘 다 되풀이해도 결과가 같다.</li>
+     *   <li>주문·결제 상태를 바꾸고 혜택을 되돌린다.</li>
+     * </ol>
+     * 어느 단계에서 죽어도 1번의 기록이 남아서 {@link #resumeRefund}가 이어서 끝낸다.
+     *
      * @param expectedRefundAmount 사용자가 확인 창에서 본 금액(있다면). 구간은 "보여 준 때"와 "확인한 때"
      *     사이에 넘어갈 수 있는데, 사용자는 동의한 금액보다 적게 받아서는 안 된다
      */
+    @Transactional(propagation = Propagation.SUPPORTS)
     public void cancelOrder(Long userId, Long orderId, Integer expectedRefundAmount) {
+        boolean resumed = transactionTemplate.execute(status -> requestRefund(userId, orderId, expectedRefundAmount));
+        try {
+            completeRefund(orderId, resumed);
+        } catch (RestClientException e) {
+            // 기록은 남아 있으니 스윕이 이어서 한다. 고객에게는 지금 못 끝냈다고만 알린다.
+            throw new ApiException(ErrorCode.REFUND_FAILED);
+        }
+    }
+
+    /**
+     * 끝나지 않은 환불을 이어서 끝낸다. 스윕이 부른다. 결제사에는 이미 취소됐는지 먼저 묻는다. 앞선 시도의 취소가
+     * 사실은 성공했는데 응답만 못 받았다면 일부 환불을 한 번 더 보내서 돈을 두 번 돌려주게 되기 때문이다.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    public void resumeRefund(Long orderId) {
+        log.warn("Resuming an unfinished refund of order {}", orderId);
+        completeRefund(orderId, true);
+        meterRegistry.counter("refunds_resumed_total").increment();
+    }
+
+    /** @return 앞선 시도가 끝나지 않은 채 남아 있어서 이어서 하는 것이면 true */
+    private boolean requestRefund(Long userId, Long orderId, Integer expectedRefundAmount) {
         Orders order = loadCancellableOrder(userId, orderId, true);
+        Payment payment = paymentRepository.findByOrderId(orderId).orElseThrow(() -> new ApiException(ErrorCode.REFUND_FAILED));
+
+        if (payment.hasPendingRefund()) {
+            // 앞선 시도가 끝나지 않았다. 처음 정한 금액 그대로 이어서 한다(그 사이 구간이 넘어갔어도 처음 약속을 지킨다).
+            if (expectedRefundAmount != null && expectedRefundAmount.intValue() != payment.getRefundRequestedAmount().intValue()) {
+                throw new ApiException(ErrorCode.REFUND_QUOTE_CHANGED);
+            }
+            return true;
+        }
 
         RefundQuote quote = RefundPolicy.quote(order, LocalDateTime.now());
         if (!quote.isCancellable()) {
@@ -330,24 +372,59 @@ public class OrderService {
         if (expectedRefundAmount != null && expectedRefundAmount != quote.refundAmount()) {
             throw new ApiException(ErrorCode.REFUND_QUOTE_CHANGED);
         }
+        payment.requestRefund(quote.refundAmount(), quote.refundPercent());
+        return false;
+    }
 
-        Payment payment = paymentRepository.findByOrderId(orderId).orElseThrow(() -> new ApiException(ErrorCode.REFUND_FAILED));
-        boolean full = quote.refundPercent() == 100;
-        try {
-            portOneClient.cancelPayment(
-                    payment.getPortonePaymentId(), "고객 요청 취소", full ? null : Long.valueOf(quote.refundAmount()));
-        } catch (RestClientException e) {
-            throw new ApiException(ErrorCode.REFUND_FAILED);
+    private record RefundPlan(String portonePaymentId, int amount, int percent, Long reservationId) {
+    }
+
+    /** 환불하기로 한 기록을 읽어 PortOne 환불, 예약 취소, 상태 변경을 차례로 한다. 이미 끝났으면 아무것도 하지 않는다. */
+    private void completeRefund(Long orderId, boolean askPortOneFirst) {
+        RefundPlan plan = transactionTemplate.execute(status -> {
+            Payment payment = paymentRepository.findByOrderId(orderId).orElse(null);
+            if (payment == null || !payment.hasPendingRefund()) {
+                return null;
+            }
+            Orders order = orderRepository.findById(orderId).orElseThrow(() -> new ApiException(ErrorCode.ORDER_NOT_FOUND));
+            return new RefundPlan(payment.getPortonePaymentId(), payment.getRefundRequestedAmount(),
+                    payment.getRefundRequestedPercent(), order.getReservationId());
+        });
+        if (plan == null) {
+            return;
         }
 
-        payment.markRefunded(quote.refundAmount());
-        if (full) {
+        // 묻는 데 실패하면 그대로 던진다. 모르는 채로 취소를 보내면 일부 환불이 두 번 나갈 수 있다.
+        boolean alreadyCancelled = askPortOneFirst && isCancelledAtPortOne(plan.portonePaymentId());
+        if (!alreadyCancelled) {
+            boolean full = plan.percent() == 100;
+            portOneClient.cancelPayment(plan.portonePaymentId(), "고객 요청 취소", full ? null : Long.valueOf(plan.amount()));
+        }
+        reservationServiceClient.cancel(plan.reservationId());
+
+        transactionTemplate.executeWithoutResult(status -> finishRefund(orderId));
+    }
+
+    private boolean isCancelledAtPortOne(String portonePaymentId) {
+        PortOnePaymentResponse payment = portOneClient.getPayment(portonePaymentId);
+        return payment != null && payment.isCancelled();
+    }
+
+    /** 마지막 단계. 행을 잠그고 다시 확인해서, 요청 스레드와 스윕이 겹쳐도 한 번만 반영한다. */
+    private void finishRefund(Long orderId) {
+        Orders order = orderRepository.findByIdForUpdate(orderId).orElseThrow(() -> new ApiException(ErrorCode.ORDER_NOT_FOUND));
+        Payment payment = paymentRepository.findByOrderId(orderId).orElseThrow(() -> new ApiException(ErrorCode.REFUND_FAILED));
+        if (!payment.hasPendingRefund()) {
+            return; // 다른 쪽이 먼저 끝냈다
+        }
+        int percent = payment.getRefundRequestedPercent();
+        payment.markRefunded(payment.getRefundRequestedAmount());
+        if (percent == 100) {
             order.cancel();
         } else {
             order.markPartiallyRefunded();
         }
-        orderBenefitService.reverse(order, quote.refundPercent());
-        reservationServiceClient.cancel(order.getReservationId());
+        orderBenefitService.reverse(order, percent);
     }
 
     /**
